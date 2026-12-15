@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, "SF Pro Text", "Segoe UI", Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  background: #08090b;
+  color: #e6e8ec;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* thin dark scrollbars for the rack panes */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a2f38 transparent;
+}
+
+::selection {
+  background: #f5b544;
+  color: #0b0d10;
+}
+
+/* drumpad hit flash */
+@keyframes pad-flash {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.pad-flash {
+  animation: pad-flash 0.32s ease-out forwards;
+}
+
+/* held continuous pad: slow pulse */
+@keyframes pad-sustain {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+.pad-sustain {
+  animation: pad-sustain 1.4s ease-in-out infinite;
+}
+
+/* no text selection while dragging a fader or knob */
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}

@@ -1,0 +1,74 @@
+# StagEasy V1: núcleo
+
+Implementação do núcleo portátil do artefato aprovado
+`Shared/refinamentos/2026-12-13-stag-easy-v1-final.md`.
+Plano em [`PLAN.md`](PLAN.md).
+
+## O que está implementado
+
+- Filas RT-safe (SPSC, sem alocação nem lock): `src/core/ParamQueue.hpp`.
+- `Layer`, `Mixer` e `Master` (reverb Schroeder + limiter) com regras de mute/solo.
+- CC learn dinâmico sem mapa padrão: `src/core/CcLearn.*`.
+- Setlist circular por botão/CC: `src/core/SetlistService.*`.
+- Preset JSON versionado, migração por salto, validação campo a campo,
+  preservação de campos desconhecidos, escrita atômica, corrupção com backup
+  e versão futura somente leitura: `src/io/`.
+- Settings validados com fallback para padrões: `src/io/SettingsStore.*`.
+- Interfaces de plataforma para CoreAudio e CoreMIDI: `src/audio/`, `src/midi/`.
+
+## O que falta (depende do alvo)
+
+| Parte | Bloqueio |
+|---|---|
+| Setlist persistida | Próxima tarefa M6 |
+| CC learn na UI, hotplug de MIDI/áudio | Próximas tarefas |
+
+SFZ foi removido do V1: o app aceita SF2 e WAV.
+
+## App nativo (macOS)
+
+`app/` gera um app executável de verdade: janela AppKit com a UI Rack em
+WKWebView (servida por HTTP local), saída CoreAudio, entrada CoreMIDI (inclui o
+destino virtual `StagEasy In`), FluidSynth para SF2 e um leitor WAV próprio.
+
+```sh
+cd app
+make ui   # copia a build da UI React para o bundle (UI_DIR sobrescreve o caminho)
+make      # gera build/StagEasy.app
+make run  # abre o app
+make test # selftest: render SF2, WAV e round-trip de preset
+```
+
+Requisitos: `brew install fluid-synth json-c`. O `json-c` já era usado pelo núcleo.
+
+Funciona hoje: tocar notas pelo drumpad e pelos pads contínuos, timbre SF2/WAV
+carregado pelo diálogo de arquivo (por camada, e separado para o drumpad e para
+os pads contínuos), volume do drumpad e dos pads contínuos,
+volume/pan/corte/reverb/ataque/release,
+mute/solo, faixa de notas e velocity, transpose e canal MIDI por camada, até 8
+camadas (adicionar e remover), gravação MIDI em `.mid` (botão REC), volume master,
+cadeia de plugins do master (EQ de 3 bandas, compressor e limiter) controlada pela
+UI, até 4 inserts AU com adicionar, remover, reordenar, bypass e editor do plugin,
+preset e settings
+salvos em `~/Library/Application Support/StagEasy/`, latência de saída medida
+exibida na UI, medidor master com o pico real e contador de xrun (estouro de
+prazo do callback).
+
+A UI de produção fica em `ui/` (React + Vite). `make ui` copia a build para o
+bundle. As gravações vão para `~/Library/Application Support/StagEasy/recordings/`.
+
+## Build e testes
+
+Requisitos: `clang++` com C++20 e `json-c` (`brew install json-c`).
+
+```sh
+make        # compila e roda os testes
+make test
+make clean
+```
+
+## Próximo passo
+
+Setlist persistida, CC learn na UI e hotplug de MIDI/áudio. O spike S1
+(latência ida-e-volta) roda no MacBook alvo. O empacotamento em DMG está
+planejado em [`docs/DMG-PLAN.md`](docs/DMG-PLAN.md).

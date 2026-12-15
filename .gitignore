@@ -1,0 +1,15 @@
+# Build outputs
+/build/
+/app/build/
+/app/resources/ui/
+/ui/dist/
+
+# Dependencies
+/ui/node_modules/
+
+# Compiled objects and debug symbols
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store
