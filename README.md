@@ -82,6 +82,21 @@ O script compila a UI e o app, roda os testes, copia as dylibs do Homebrew para
 notarização no V1. Sem timbre de fábrica: o app abre mudo e o usuário carrega o
 SF2/WAV dele.
 
+O GitHub Actions também gera o DMG (`.github/workflows/dmg.yml`):
+
+- Todo push em `main` roda o mesmo script e sobe o artefato `stag-easy-dmg` e o
+  DMG na pre-release rolling `dmg-latest`.
+- Push de tag `v*` anexa o DMG à release daquela tag, criando a release se ela
+  não existir.
+- `workflow_dispatch` roda o build manualmente.
+- O job roda em runner macOS arm64 e usa só o `GITHUB_TOKEN`, sem secrets
+  extras. `concurrency` com `cancel-in-progress: false` não derruba um build em
+  andamento.
+
+A assinatura é ad-hoc, sem Developer ID nem notarização: o macOS avisa na
+primeira abertura. Abra com clique direito > Abrir, ou em Ajustes > Privacidade
+e Segurança > Abrir mesmo assim.
+
 O app empacotado mantém os inserts AU. Os plugins de efeito vêm do sistema ou do
 usuário e não são copiados para o bundle. Presets com entradas `au:` reidratam o
 AU ao abrir; um AU ausente não impede o app de abrir.

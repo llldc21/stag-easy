@@ -1,6 +1,7 @@
 # Plano: empacotar o StagEasy em DMG
 
-Status: planejado, não executado. Nada aqui foi rodado ainda.
+Status: script executado e DMG gerado; automação no GitHub Actions em
+`.github/workflows/dmg.yml`. Notarização continua adiada.
 Decisões do dono registradas em 2026-12-15.
 
 ## Estado atual
@@ -10,7 +11,8 @@ Decisões do dono registradas em 2026-12-15.
 - O binário é arm64, compilado neste Mac. As bibliotecas vêm do Homebrew
   (`/opt/homebrew`: `fluidsynth`, `json-c`).
 - Sem certificado Developer ID, sem hardened runtime, sem notarização.
-- Repositório git local com um commit inicial. Sem remoto ainda.
+- Repositório público `llldc21/stag-easy` no GitHub, com `origin` configurado,
+  tag `v0.1.0`, release e workflow de DMG.
 
 ## Decisões fechadas
 
@@ -153,10 +155,36 @@ efeito quando existe um instalado, e toca som depois que o usuário carrega o SF
 3. Tag `v0.1.0` e DMG (com `LICENSES/` e `LICENSES/source/`) anexado na release.
 4. Quando houver Developer ID, acrescentar ao script assinatura Developer ID,
    hardened runtime e notarização, e revalidar as dylibs.
-5. No futuro, rodar o script num CI com macOS.
+5. Automação no GitHub Actions: `.github/workflows/dmg.yml` roda este script
+   em push para `main`, push de tag `v*` e `workflow_dispatch`, num runner
+   macOS arm64.
 
 Verificação: o script refaz o DMG do zero; o teste da etapa 6 passa; repositório
 público tem tag `v0.1.0` e release com o DMG.
+
+### Automação no GitHub Actions
+
+O workflow `.github/workflows/dmg.yml` não duplica a lógica do script: instala
+as dependências (`fluid-synth`, `json-c`, `pkg-config`), roda `npm ci` na UI e
+chama `scripts/package-dmg.sh`.
+
+- **Gatilhos**: push em `main`, push de tags `v*` e `workflow_dispatch`.
+- **Runner**: `macos-15` arm64, com Homebrew em `/opt/homebrew` (o workflow
+  confere `uname -m` e o prefixo do Homebrew).
+- **Artefato**: `stag-easy-dmg`, com `build/StagEasy-*-arm64.dmg`, retenção de
+  30 dias.
+- **Rolling**: push em `main` atualiza a pre-release `dmg-latest` (tag
+  `dmg-latest`) com o DMG novo, para um link público de download.
+- **Tag**: push de tag `v*` anexa o DMG à release daquela tag, criando a release
+  se ela não existir.
+- **Permissões**: `contents: write`, usando o `GITHUB_TOKEN` automático. Sem
+  secrets extras.
+- **Concorrência**: um grupo por ref, com `cancel-in-progress: false`, para um
+  push novo não derrubar um build que ainda vai publicar o DMG.
+
+A assinatura continua ad-hoc, sem Developer ID nem notarização: o macOS avisa
+na primeira abertura do DMG baixado. Abra com clique direito > Abrir, ou em
+Ajustes > Privacidade e Segurança > Abrir mesmo assim.
 
 ## Riscos e bloqueios
 
