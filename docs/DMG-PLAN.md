@@ -1,6 +1,7 @@
 # Plano: empacotar o StagEasy em DMG
 
 Status: planejado, não executado. Nada aqui foi rodado ainda.
+Decisões do dono registradas em 2026-12-15.
 
 ## Estado atual
 
@@ -9,21 +10,35 @@ Status: planejado, não executado. Nada aqui foi rodado ainda.
 - O binário é arm64, compilado neste Mac. As bibliotecas vêm do Homebrew
   (`/opt/homebrew`: `fluidsynth`, `json-c`).
 - Sem certificado Developer ID, sem hardened runtime, sem notarização.
-- Sem git até esta tarefa; o histórico começa no commit inicial.
+- Repositório git local com um commit inicial. Sem remoto ainda.
 
-## Decisões a travar antes de executar
+## Decisões fechadas
 
-| Decisão | Opções | Recomendação |
-|---|---|---|
-| Arquitetura | arm64 só, ou universal | arm64 no V1. Universal exige libs x86_64 e dobra o trabalho de empacotamento. |
-| Identidade | Developer ID Application, ou ad-hoc | Developer ID. Sem ela o macOS bloqueia a abertura com aviso do Gatekeeper. |
-| Conta Apple | Apple ID + senha de app, ou chave de API | Chave de API do App Store Connect no `notarytool` é mais estável que senha de app. |
-| Timbres no pacote | incluir SF2, ou não | Não incluir. São grandes e de licença própria. O app abre sem timbre e carrega da biblioteca do usuário. |
-| Sandbox | com ou sem | Sem sandbox no V1. O app já usa o disco inteiro e um servidor HTTP local. |
+| Decisão | Escolha |
+|---|---|
+| Arquitetura | arm64 no V1. |
+| Identidade | Ad-hoc agora, sem hardened runtime. Developer ID, hardened runtime e notarização entram juntos depois; não bloqueiam esta entrega. |
+| Conta Apple | Não é necessária agora. Fica junto com a notarização, quando houver Developer ID. |
+| Timbres no pacote | Nenhum. O app abre sem som de fábrica. O usuário carrega o SF2 ou WAV dele. |
+| Sandbox | Sem sandbox no V1. O app usa o disco do usuário e um servidor HTTP local. |
+| Inserts AU | Nenhum AU é carregado: nem da Apple, nem de terceiros, nem proprietário. A UI e o host de inserts AU saem do app empacotado. Sem `disable-library-validation`. A saída CoreAudio do app continua. |
+| Dylibs de terceiros | Só as bibliotecas open-source do app (`libfluidsynth`, `libjson-c` e dependências transitivas) ficam no bundle e carregam ao abrir. Nenhum plugin ou dylib de terceiro é carregado. Após a primeira execução, o usuário carrega apenas os sons dele (SF2/WAV). |
+| Licença | Open-source em tudo. Código do app sob MIT. Todas as dependências precisam ter licença open-source, sem nenhuma proprietária ou restritiva. Textos e avisos em `LICENSES/`. FluidSynth LGPL-2.1+ como dylib separada. Componentes LGPL/GPL levam o código-fonte correspondente da versão exata para `LICENSES/source/`. |
+| Repositório | Criar repositório público no GitHub (`llldc21/stag-easy`), enviar o histórico, tag `v0.1.0` e DMG na release. |
 
 ## Etapas
 
 Cada etapa termina num estado verificável.
+
+### 0. Remover inserts AU do app empacotado
+
+1. Retirar do build de release o host de AU (`AuHost`), o carregamento de
+   plugins de efeito, a UI de inserts e a ação "Inserir plugin AU".
+2. Presets antigos com campos de AU abrem normalmente, sem carregar AU.
+3. Manter a saída CoreAudio nativa do app. Ela não é insert.
+
+Verificação: app abre sem nenhum controle de insert AU e sem chamar
+`AudioComponentInstanceNew` para efeito. Preset antigo com AU abre sem erro.
 
 ### 1. Build de release e conteúdo do bundle
 
@@ -31,8 +46,10 @@ Cada etapa termina num estado verificável.
 2. `cd app && make ui && make app`
 3. Conferir `file app/build/StagEasy.app/Contents/MacOS/StagEasy`: `arm64`.
 4. Conferir que a UI copiada é a versão da Rack: raiz `''` aponta para `Rack`.
+5. Conferir que o bundle não contém `.sf2` nem `.wav` de timbre.
 
-Verificação: `app/build/StagEasy.app` abre com `open` e mostra a Rack.
+Verificação: `app/build/StagEasy.app` abre com `open`, mostra a Rack, sem insert
+AU e com o estado vazio de timbre visível.
 
 ### 2. Tornar o app portátil (dependências)
 
@@ -40,26 +57,45 @@ Hoje o executável aponta para `/opt/homebrew/...`, que não existe em outro Mac
 Isso quebra antes de qualquer DMG.
 
 1. Criar `Contents/Frameworks`.
-2. Copiar `libfluidsynth`, `libjson-c` e as dependências delas.
-3. Corrigir com `install_name_tool -change` e `-add_rpath @executable_path/../Frameworks`.
-4. Conferir `otool -L` sem caminho absoluto do Homebrew.
+2. Copiar `libfluidsynth`, `libjson-c` e todas as dependências transitivas
+   (fechar o grafo com `otool -L` recursivo; hoje inclui `libsndfile`,
+   `libportaudio`, `libreadline`, `libogg`, `libvorbis`, `libvorbisenc`,
+   `libFLAC`, `libopus`, `libmpg123`, `libmp3lame`).
+3. Ajustar com `install_name_tool`: id `@rpath/<nome>` em cada dylib do bundle,
+   dependências trocadas para `@rpath`, e `-add_rpath @executable_path/../Frameworks`
+   no executável.
+4. Assinar cada dylib ad-hoc.
+5. Conferir `otool -L` recursivo em todo binário do bundle: nenhum caminho
+   `/opt/homebrew` nem caminho absoluto da máquina de build.
 
-Verificação: `otool -L` limpo e o app abre com o Homebrew temporariamente fora do
-`PATH` (as libs vêm do bundle).
+Verificação: o teste da etapa 6 numa cópia do DMG em outro Mac, sem Homebrew,
+abre o app e toca som carregado pelo usuário. Tirar Homebrew do `PATH` não basta.
 
-### 3. Entitlements e hardened runtime
+### 3. Entitlements e assinatura
 
-1. Criar `app/StagEasy.entitlements`. Começar vazio: sem sandbox, sem JIT extra.
-2. Testar WKWebView com `--options runtime`. Se o JavaScript for bloqueado, avaliar
-   `com.apple.security.cs.allow-jit` (só o necessário).
+1. Criar `app/StagEasy.entitlements`. Começar vazio: sem sandbox, sem
+   `disable-library-validation`, sem JIT extra.
+2. Ad-hoc nesta entrega: **sem `--options runtime`**. Com ad-hoc, cada binário
+   recebe Team ID próprio; com hardened runtime, o dyld recusa as dylibs do
+   bundle com `mapping process and mapped file (non-platform) have different
+   Team IDs`. A saída é não usar hardened runtime no ad-hoc, nunca liberar
+   `disable-library-validation`.
 3. Não usar `--deep` para assinar. Assinar de dentro para fora:
-   dylibs → frameworks → app.
-4. Assinar com `codesign --force --options runtime --entitlements ... --sign "Developer ID Application: ..."`.
+   dylibs → frameworks → app, com `codesign --force --sign -`.
+4. Quando houver Developer ID, hardened runtime e notarização entram juntos:
+   `codesign --force --options runtime --entitlements ... --sign "Developer ID Application: ..."`,
+   assinando app e dylibs com a mesma identidade. Revalidar então o carregamento
+   das dylibs e o WKWebView; só adicionar `allow-jit` se o JavaScript for
+   bloqueado e for comprovadamente necessário.
 
-Verificação: `codesign --verify --deep --strict --verbose=2` e `codesign -dv --entitlements -`.
-O app abre e toca som com o hardened runtime.
+Verificação (ad-hoc): `codesign --verify --deep --strict --verbose=2`, sem
+`disable-library-validation` nos entitlements e sem hardened runtime. O app abre,
+carrega as dylibs do bundle, carrega o SF2 do usuário e toca.
 
-### 4. Notarizar o app
+### 4. Notarização (adiada)
+
+Não executar agora: depende de Developer ID e credenciais do `notarytool`.
+Passos mantidos para quando a identidade existir:
 
 1. `ditto -c -k --keepParent app/build/StagEasy.app StagEasy.zip`
 2. `xcrun notarytool submit StagEasy.zip --keychain-profile stageasy --wait`
@@ -67,58 +103,124 @@ O app abre e toca som com o hardened runtime.
 4. `xcrun stapler validate app/build/StagEasy.app`
 5. `spctl -a -t exec -vv app/build/StagEasy.app` deve dizer `accepted`.
 
-Verificação: app aceito pelo Gatekeeper em uma conta nova, sem `xattr -d`.
+Verificação (depois): app aceito pelo Gatekeeper numa conta nova, sem `xattr -d`.
 
 ### 5. Montar o DMG
 
-1. Instalar `create-dmg` (`brew install create-dmg`).
-2. Conteúdo: `StagEasy.app`, atalho para `/Applications` e `LICENSES/`.
+1. Usar `create-dmg` ou `hdiutil` como alternativa.
+2. Conteúdo: `StagEasy.app`, atalho para `/Applications` e `LICENSES/` com
+   licença MIT do app, avisos das dependências (FluidSynth LGPL-2.1+, json-c MIT
+   e demais libs), instrução de troca da dylib e `LICENSES/source/` com o
+   código-fonte correspondente da versão exata de todo componente LGPL/GPL do
+   bundle (FluidSynth e dependências copyleft, como readline GPL-3.0, libsndfile
+   LGPL-2.1+, libmpg123 LGPL-2.1, libmp3lame LGPL, conforme a auditoria). Incluir
+   também como foi compilado (flags/patches do Homebrew) e onde trocar a dylib:
+   substituir `Contents/Frameworks/libfluidsynth.*.dylib` por versão compatível
+   e reassinar ad-hoc com `codesign --force --sign -` (trocar quebra a assinatura
+   até reassinar).
 3. Nome: `StagEasy-0.1.0-arm64.dmg`.
-4. Assinar o DMG com a mesma identidade.
-5. Notarizar e grampear o DMG: `xcrun notarytool submit ... --wait`, `xcrun stapler staple ...`, `xcrun stapler validate ...`.
+4. Assinar o DMG ad-hoc.
+5. Escrever no `README.md` e no próprio DMG como abrir com quarentena:
+   clique direito > Abrir, ou Ajustes > Privacidade e Segurança > Abrir mesmo assim.
+   Sem `xattr -d`.
 
-Verificação: `spctl -a -t open --context context:primary-signature -vv StagEasy-0.1.0-arm64.dmg`.
+Verificação: DMG monta e mostra app, atalho e `LICENSES/`.
 
 ### 6. Teste de instalação limpa
 
-1. Montar o DMG.
+1. Montar o DMG em outro Mac sem Homebrew (ou copiar o DMG com quarentena).
 2. Arrastar para `/Applications`.
-3. Abrir pelo Finder, sem clique direito.
-4. Conferir: Rack na raiz, som no drumpad, MIDI do teclado, preset salvo em
-   `~/Library/Application Support/StagEasy/`.
-5. Desmontar e apagar o app. Repetir uma vez.
+3. Abrir pelo Finder, sem `xattr -d`: clique direito > Abrir na primeira vez.
+4. Conferir: Rack na raiz, nenhum insert AU, nenhum timbre de fábrica e o estado
+   vazio explicando como carregar um SF2 ou WAV.
+5. Carregar um SF2 do usuário: drumpad e pads tocam, teclado MIDI responde,
+   preset salvo em `~/Library/Application Support/StagEasy/`.
+6. Desmontar e apagar o app. Repetir uma vez.
 
-Verificação: abre sem aviso e toca som numa conta de usuário sem ferramentas de dev.
+Verificação: abre sem crash e sem depender de `/opt/homebrew`, sem AU carregado,
+e toca som depois que o usuário carrega o SF2 dele.
 
 ### 7. Automação e release
 
-1. Script `scripts/package-dmg.sh` com as etapas 1–5.
-2. Certificado e perfil do `notarytool` no keychain da máquina que empacota.
-3. Tag no git (`v0.1.0`) e o DMG anexado na release.
-4. No futuro, rodar o script num CI com macOS.
+1. Script `scripts/package-dmg.sh` com as etapas 0–3 (ad-hoc, sem hardened
+   runtime) e 5: build, remoção de AU, cópia das dylibs com `install_name_tool`
+   e `@rpath`, assinatura ad-hoc de dentro para fora, DMG e `LICENSES/` com
+   `LICENSES/source/`.
+2. Criar repo público no GitHub na conta `llldc21`, adicionar `origin` e enviar
+   o histórico inicial.
+3. Tag `v0.1.0` e DMG (com `LICENSES/` e `LICENSES/source/`) anexado na release.
+4. Quando houver Developer ID, acrescentar ao script assinatura Developer ID,
+   hardened runtime e notarização, e revalidar as dylibs.
+5. No futuro, rodar o script num CI com macOS.
 
-Verificação: o script refaz o DMG do zero e o teste da etapa 6 passa.
+Verificação: o script refaz o DMG do zero; o teste da etapa 6 passa; repositório
+público tem tag `v0.1.0` e release com o DMG.
 
 ## Riscos e bloqueios
 
-- **Sem certificado Developer ID**, só sai DMG ad-hoc. O macOS mostra aviso e o
-  usuário precisa liberar em Ajustes ou clicar direito > Abrir. Isso é um produto
-  pior, mas não impede um DMG de teste.
-- **Libs do Homebrew** presas ao caminho local quebram em outro Mac. A etapa 2 é
-  obrigatória, não opcional.
-- **FluidSynth é LGPL.** Distribuir o app exige aviso de licença e forma de trocar
-  a biblioteca. Empacotar como dylib separada atende melhor que estático.
-- **Sem timbre de fábrica**, o app abre mudo numa instalação nova. Decidir se o
-  primeiro uso mostra uma mensagem para carregar SF2.
-- **Notarização rejeita** código aninhado não assinado. Corrigir a etapa 3 antes da 4.
-- **Intel** fica de fora se o V1 for arm64.
+- **Assinatura ad-hoc**: o macOS mostra aviso de segurança na primeira abertura
+  de DMG baixado. Instrução de clique direito > Abrir cobre. Não é bloqueio desta
+  entrega; melhora quando houver Developer ID.
+- **Libs do Homebrew**: dependência transitiva esquecida quebra em outro Mac.
+  Fechar o grafo com `otool -L` recursivo e testar em outro Mac.
+- **Hardened runtime com ad-hoc**: quebra o carregamento das dylibs do bundle
+  (`different Team IDs`). Não usar hardened runtime no ad-hoc; juntar com
+  Developer ID e notarização. Nunca usar `disable-library-validation`.
+- **FluidSynth é LGPL**: dylib separada, licença em `LICENSES/`, fonte em
+  `LICENSES/source/` e forma de trocar a biblioteca. Trocar a dylib quebra a
+  assinatura até reassinar ad-hoc.
+- **Dependência copyleft transitiva**: readline é GPL-3.0 e entra via FluidSynth;
+  LGPL/GPL de terceiros exigem fonte correspondente. A auditoria (P9a) lista todos
+  os componentes copyleft e cada um leva fonte da versão exata em `LICENSES/source/`.
+  O código do app continua MIT; o bundle combina libs GPL/LGPL, e distribuir o
+  binário segue essas licenças, com textos e fonte correspondente em `LICENSES/`.
+- **Sem timbre de fábrica**: o app abre mudo de propósito. O primeiro uso precisa
+  do estado vazio indicando onde carregar o SF2/WAV do usuário.
+- **Remoção de AU**: feature do V1 sai do app empacotado por decisão do dono.
+  Preset antigo com AU não pode quebrar a abertura.
+- **Notarização rejeita** código aninhado não assinado. Só relevante quando a
+  identidade existir; corrigir a etapa 3 antes da 4.
+- **Intel** fica de fora no V1 arm64.
 - **Servidor HTTP local**: confirmar que o Firewall do macOS não pede permissão a
   cada abertura.
 
+## Critérios de aceite
+
+- P1: build de release arm64 abre e mostra a Rack.
+- P2: app empacotado não carrega nenhum AU: sem UI de insert e sem host de AU de
+  efeito. Preset antigo com campos de AU abre sem carregar AU.
+- P3: entrega ad-hoc sem hardened runtime e sem `disable-library-validation`.
+  Entitlements sem sandbox. `allow-jit` só se comprovadamente necessário, e só
+  quando o hardened runtime voltar com Developer ID.
+- P4: `otool -L` recursivo do bundle sem `/opt/homebrew` e sem caminho absoluto
+  da máquina de build.
+- P5: DMG com quarentena abre em outro Mac sem Homebrew via Finder > Abrir.
+- P6: bundle com zero arquivos de timbre (`.sf2`, `.wav`).
+- P7: primeiro uso mostra o estado vazio explicando como carregar SF2/WAV.
+- P8: após o usuário carregar um SF2, drumpad e pads tocam, MIDI responde e o
+  preset persiste em `~/Library/Application Support/StagEasy/`.
+- P9: `LICENSES/` no DMG traz licença do app (MIT), avisos de todas as
+  dependências, instrução de troca da dylib com reassinatura ad-hoc e
+  `LICENSES/source/` com o código-fonte correspondente da versão exata de cada
+  componente LGPL/GPL do bundle. FluidSynth continua como dylib separada.
+- P9a: auditoria de licenças do bundle e dos pacotes npm: todas open-source,
+  nenhuma proprietária, todas listadas em `LICENSES/`; todo componente LGPL/GPL
+  tem fonte correspondente em `LICENSES/source/`.
+- P9b: ao abrir, o app carrega apenas as libs open-source do bundle; nenhum AU
+  ou dylib de terceiro é carregado. Após a primeira execução, só sons do
+  usuário (SF2/WAV) entram por ação dele.
+- P10: `scripts/package-dmg.sh` refaz o DMG do zero pelas etapas 0–3 (ad-hoc)
+  e 5, incluindo a cópia das dylibs e `LICENSES/source/`.
+- P11: repo público `llldc21/stag-easy` com commit inicial, tag `v0.1.0` e
+  release com o DMG.
+- P12 (adiado): DMG com Developer ID assinado, hardened runtime, notarizado e
+  grampeado, aceito por `spctl`, com as dylibs carregando.
+
 ## Definição de pronto
 
-- DMG assinado, notarizado e grampeado.
-- App abre pelo Finder numa conta sem ferramentas de dev, sem aviso.
-- Rack na raiz, som e MIDI funcionando.
-- Licenças dentro do DMG.
-- Script reproduzível e tag no git.
+- DMG arm64 gerado por script, assinado ad-hoc (sem hardened runtime), com `LICENSES/`.
+- Nenhuma referência a `/opt/homebrew` no bundle.
+- App abre por outro Mac com quarentena, sem insert AU e sem timbre de fábrica.
+- Usuário carrega o SF2 dele e o som e o MIDI funcionam.
+- Repo público criado, tag `v0.1.0` e DMG na release.
+- Developer ID, notarização e grampo ficam para depois, quando houver identidade.

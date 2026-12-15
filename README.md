@@ -48,8 +48,7 @@ volume/pan/corte/reverb/ataque/release,
 mute/solo, faixa de notas e velocity, transpose e canal MIDI por camada, até 8
 camadas (adicionar e remover), gravação MIDI em `.mid` (botão REC), volume master,
 cadeia de plugins do master (EQ de 3 bandas, compressor e limiter) controlada pela
-UI, até 4 inserts AU com adicionar, remover, reordenar, bypass e editor do plugin,
-preset e settings
+UI, preset e settings
 salvos em `~/Library/Application Support/StagEasy/`, latência de saída medida
 exibida na UI, medidor master com o pico real e contador de xrun (estouro de
 prazo do callback).
@@ -67,8 +66,25 @@ make test
 make clean
 ```
 
+## DMG
+
+O plano e as decisões de distribuição ficam em
+[`docs/DMG-PLAN.md`](docs/DMG-PLAN.md). O script refaz o DMG do zero:
+
+```sh
+scripts/package-dmg.sh   # gera build/StagEasy-0.1.0-arm64.dmg
+```
+
+O script compila a UI e o app, roda os testes, copia as dylibs do Homebrew para
+`Contents/Frameworks` com `@rpath`, assina ad-hoc de dentro para fora, monta
+`LICENSES/` com textos e fontes e cria o DMG. Sem hardened runtime, sandbox ou
+notarização no V1. Sem timbre de fábrica: o app abre mudo e o usuário carrega o
+SF2/WAV dele.
+
+O app empacotado não carrega nenhum plugin AU. Presets antigos com campos de AU
+abrem normalmente: os campos são ignorados.
+
 ## Próximo passo
 
 Setlist persistida, CC learn na UI e hotplug de MIDI/áudio. O spike S1
-(latência ida-e-volta) roda no MacBook alvo. O empacotamento em DMG está
-planejado em [`docs/DMG-PLAN.md`](docs/DMG-PLAN.md).
+(latência ida-e-volta) roda no MacBook alvo.
