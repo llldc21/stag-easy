@@ -2,7 +2,8 @@
 
 Auditoria do bundle macOS e dos pacotes npm usados na build da UI. Todas as
 entradas são open-source. Nenhum plugin de áudio (AU) ou dylib de terceiro é
-carregado pelo app.
+copiado para o bundle. AUs de efeito instalados no sistema ou no usuário podem
+ser carregados em execução, por ação do usuário.
 
 ## Bibliotecas no bundle
 

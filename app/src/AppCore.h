@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "AudioOutput.h"
+#include "AuHost.h"
 #include "FluidEngine.h"
 #include "MidiHub.h"
 #include "WavPlayer.h"
@@ -74,6 +75,14 @@ struct LayerStatus {
 // thread and only enqueues work.
 class AppCore {
 public:
+  static constexpr int kMaxAuSlots = 4;
+
+  struct AuStatus {
+    std::string id;
+    std::string name;
+    bool bypassed = false;
+  };
+
   struct Status {
     double latencyMs = 0.0;
     int bufferSize = 256;
@@ -93,6 +102,8 @@ public:
     std::vector<stag::PluginState> plugins;
     std::string drumTimbre;
     std::string continuousTimbre;
+    std::vector<AuStatus> auSlots;
+    std::uint64_t auRevision = 0;
     float drumVolume = 1.0f;
     float continuousVolume = 1.0f;
     float lowCut = 0.0f;
@@ -131,6 +142,12 @@ public:
   bool removeLayer(int index, std::string& error);
   bool savePreset(std::string& error);
   bool saveSettings();
+  // Hosted AU inserts. Structural changes stop and reopen the audio stream.
+  bool addAu(const std::string& id, std::string& error);
+  bool removeAu(int index, std::string& error);
+  bool moveAu(int index, int delta, std::string& error);
+  void setAuBypassed(int index, bool bypassed);
+  void openPluginEditor(int index);
 
   // Chord chart import. Parser is pure; import does file I/O, so call it off the
   // main thread. The capo is stored, never applied to key or transpose.
@@ -227,6 +244,7 @@ private:
   void applyAllLayerMix();
   void applyPluginStates();
   bool reopenAudioLocked(int bufferSize, double oldRate, std::string& error);
+  std::vector<std::size_t> auPluginIndices() const;
   void applyLayerCommand(const LayerCommand& command);
   void processMidiEvent(const stag::MidiEvent& event);
   void processUiCommand(const UiCommand& command);
@@ -255,6 +273,8 @@ private:
   MidiHub midi_;
   FluidEngine synth_;
   stag::Master master_;
+  std::vector<std::unique_ptr<stag::AuHost>> auSlots_;
+  std::uint64_t auRevision_ = 0;
   stag::MidiQueue midiQueue_;
   stag::SpscQueue<UiCommand, 256> uiQueue_;
   stag::SpscQueue<LayerCommand, 256> layerQueue_;

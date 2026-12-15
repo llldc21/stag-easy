@@ -568,7 +568,93 @@ function LayerStack({ layers, selectedId, onSelect, onChange, onAdd, onRemove, o
   )
 }
 
-function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbre }) {
+function AuSlots({ slots }) {
+  const list = Array.isArray(slots) ? slots : []
+  const action =
+    'rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50 disabled:opacity-25'
+  return (
+    <section aria-label="Plugins AU externos" className="border-t border-white/8 px-4 py-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="font-mono text-[9px] tracking-[0.14em] text-white/35">
+          AU INSERT {list.length > 0 ? `· ${list.length}` : ''}
+        </span>
+        <button
+          type="button"
+          disabled={list.length >= 4}
+          onClick={() => native.pickPlugin()}
+          className={action}
+        >
+          Adicionar AU
+        </button>
+      </div>
+      {list.length === 0 && (
+        <p className="text-[10px] leading-relaxed text-white/30">
+          Nenhum AU. O insert processa antes dos efeitos internos.
+        </p>
+      )}
+      <div className="flex flex-col gap-1.5">
+        {list.map((au, index) => (
+          <div key={`${au.id}-${index}`} className="rounded-md border border-white/6 bg-white/[.02] p-1.5">
+            <div className="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${
+                  au.bypassed ? 'bg-white/25' : 'bg-emerald-300 shadow-[0_0_6px_#34d399]'
+                }`}
+              />
+              <span className="min-w-0 flex-1 truncate text-[10px] text-white/70">
+                {au.name || au.id}
+              </span>
+              <span className="shrink-0 font-mono text-[8px] text-white/25">
+                {au.bypassed ? 'BYPASS' : 'ATIVO'}
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              <button type="button" className={action} onClick={() => native.openPluginUi(index)}>
+                UI
+              </button>
+              <button
+                type="button"
+                className={action}
+                aria-pressed={au.bypassed}
+                onClick={() => native.setPluginBypass(index, !au.bypassed)}
+              >
+                {au.bypassed ? 'Ativar' : 'Bypass'}
+              </button>
+              <button
+                type="button"
+                className={action}
+                disabled={index === 0}
+                aria-label="Mover AU para cima"
+                onClick={() => native.movePlugin(index, -1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className={action}
+                disabled={index === list.length - 1}
+                aria-label="Mover AU para baixo"
+                onClick={() => native.movePlugin(index, 1)}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className={`${action} hover:border-red-400/40 hover:text-red-300`}
+                onClick={() => native.removePlugin(index)}
+              >
+                Remover
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbre, auSlots }) {
   const [master, setMaster] = useState(80)
   const [lowCut, setLowCut] = useState(0)
   const [saved, setSaved] = useState(false)
@@ -618,6 +704,8 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
           Carregar timbre nesta camada
         </button>
       </div>
+
+      <AuSlots slots={auSlots} />
 
       <PluginStack plugins={plugins} onChange={onPluginsChange} />
 
@@ -881,6 +969,7 @@ export default function Rack() {
   const live = useNativeStatus()
   const [layers, setLayers] = useState(makeLayers)
   const [plugins, setPlugins] = useState(makeGlobalPlugins)
+  const [auSlots, setAuSlots] = useState([])
   const [selectedId, setSelectedId] = useState('pad')
   const [detailId, setDetailId] = useState(null)
   const [activeSet, setActiveSet] = useState(1)
@@ -889,6 +978,7 @@ export default function Rack() {
   const detailLayer = layers.find((l) => l.id === detailId)
   const revision = useRef(-1)
   const pluginsSynced = useRef(false)
+  const auRevision = useRef(-1)
 
   // The engine is the source of truth for the layer list. Re-sync only when
   // the structure changes (start, add layer, new timbre), not on every knob move.
@@ -909,6 +999,16 @@ export default function Rack() {
     pluginsSynced.current = true
     setPlugins(pluginsFromNative(live.plugins))
   }, [live.plugins])
+
+  // The AU list is owned by the engine: it changes on add, remove, reorder and
+  // bypass, and every change bumps the revision.
+  useEffect(() => {
+    if (!Array.isArray(live.auSlots)) return
+    const rev = live.auRevision ?? 0
+    if (rev === auRevision.current) return
+    auRevision.current = rev
+    setAuSlots(live.auSlots)
+  }, [live.auSlots, live.auRevision])
 
   const updatePlugins = (next) => {
     setPlugins(next)
@@ -1002,6 +1102,7 @@ export default function Rack() {
           layer={selected}
           plugins={plugins}
           onPluginsChange={updatePlugins}
+          auSlots={auSlots}
           onOpenDetails={() => setDetailId(selectedId)}
           onLoadTimbre={() =>
             native.loadTimbre(Math.max(0, layers.findIndex((l) => l.id === selectedId)))

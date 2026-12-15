@@ -48,7 +48,8 @@ volume/pan/corte/reverb/ataque/release,
 mute/solo, faixa de notas e velocity, transpose e canal MIDI por camada, até 8
 camadas (adicionar e remover), gravação MIDI em `.mid` (botão REC), volume master,
 cadeia de plugins do master (EQ de 3 bandas, compressor e limiter) controlada pela
-UI, preset e settings
+UI, até 4 inserts AU no master antes dos efeitos internos (adicionar, remover,
+reordenar, bypass e editor do plugin), preset e settings
 salvos em `~/Library/Application Support/StagEasy/`, latência de saída medida
 exibida na UI, medidor master com o pico real e contador de xrun (estouro de
 prazo do callback).
@@ -81,8 +82,9 @@ O script compila a UI e o app, roda os testes, copia as dylibs do Homebrew para
 notarização no V1. Sem timbre de fábrica: o app abre mudo e o usuário carrega o
 SF2/WAV dele.
 
-O app empacotado não carrega nenhum plugin AU. Presets antigos com campos de AU
-abrem normalmente: os campos são ignorados.
+O app empacotado mantém os inserts AU. Os plugins de efeito vêm do sistema ou do
+usuário e não são copiados para o bundle. Presets com entradas `au:` reidratam o
+AU ao abrir; um AU ausente não impede o app de abrir.
 
 ## Próximo passo
 

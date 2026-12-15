@@ -21,8 +21,8 @@ Decisões do dono registradas em 2026-12-15.
 | Conta Apple | Não é necessária agora. Fica junto com a notarização, quando houver Developer ID. |
 | Timbres no pacote | Nenhum. O app abre sem som de fábrica. O usuário carrega o SF2 ou WAV dele. |
 | Sandbox | Sem sandbox no V1. O app usa o disco do usuário e um servidor HTTP local. |
-| Inserts AU | Nenhum AU é carregado: nem da Apple, nem de terceiros, nem proprietário. A UI e o host de inserts AU saem do app empacotado. Sem `disable-library-validation`. A saída CoreAudio do app continua. |
-| Dylibs de terceiros | Só as bibliotecas open-source do app (`libfluidsynth`, `libjson-c` e dependências transitivas) ficam no bundle e carregam ao abrir. Nenhum plugin ou dylib de terceiro é carregado. Após a primeira execução, o usuário carrega apenas os sons dele (SF2/WAV). |
+| Inserts AU | Até 4 AU de efeito no master, antes dos efeitos internos, com adicionar, remover, reordenar, bypass e editor. Persistidos no preset como `au:`. Os plugins vêm do sistema ou do usuário e não são copiados para o bundle. Sem `disable-library-validation`. A saída CoreAudio do app continua. |
+| Dylibs de terceiros | Só as bibliotecas open-source do app (`libfluidsynth`, `libjson-c` e dependências transitivas) ficam no bundle e carregam ao abrir. Nenhum plugin ou dylib de terceiro é copiado para o bundle. Em execução, o usuário pode carregar AUs de efeito já instalados. Após a primeira execução, ele também carrega os sons dele (SF2/WAV). |
 | Licença | Open-source em tudo. Código do app sob MIT. Todas as dependências precisam ter licença open-source, sem nenhuma proprietária ou restritiva. Textos e avisos em `LICENSES/`. FluidSynth LGPL-2.1+ como dylib separada. Componentes LGPL/GPL levam o código-fonte correspondente da versão exata para `LICENSES/source/`. |
 | Repositório | Criar repositório público no GitHub (`llldc21/stag-easy`), enviar o histórico, tag `v0.1.0` e DMG na release. |
 
@@ -30,15 +30,17 @@ Decisões do dono registradas em 2026-12-15.
 
 Cada etapa termina num estado verificável.
 
-### 0. Remover inserts AU do app empacotado
+### 0. Inserts AU fora do bundle
 
-1. Retirar do build de release o host de AU (`AuHost`), o carregamento de
-   plugins de efeito, a UI de inserts e a ação "Inserir plugin AU".
-2. Presets antigos com campos de AU abrem normalmente, sem carregar AU.
-3. Manter a saída CoreAudio nativa do app. Ela não é insert.
+1. O host de AU (`AuHost`), o carregamento de plugins de efeito, a UI de inserts
+   e a ação "Inserir plugin AU" ficam no app.
+2. Nenhum plugin AU é copiado para o bundle: ele vem do sistema ou do usuário.
+3. Presets antigos com entradas `au:` reidratam o AU. Se o plugin não existir, o
+   app abre e reporta o erro.
+4. Manter a saída CoreAudio nativa do app. Ela não é insert.
 
-Verificação: app abre sem nenhum controle de insert AU e sem chamar
-`AudioComponentInstanceNew` para efeito. Preset antigo com AU abre sem erro.
+Verificação: app abre com AU INSERT, adiciona um AU de efeito instalado e mostra
+os slots. Nenhum arquivo de plugin AU existe dentro do bundle.
 
 ### 1. Build de release e conteúdo do bundle
 
@@ -48,8 +50,8 @@ Verificação: app abre sem nenhum controle de insert AU e sem chamar
 4. Conferir que a UI copiada é a versão da Rack: raiz `''` aponta para `Rack`.
 5. Conferir que o bundle não contém `.sf2` nem `.wav` de timbre.
 
-Verificação: `app/build/StagEasy.app` abre com `open`, mostra a Rack, sem insert
-AU e com o estado vazio de timbre visível.
+Verificação: `app/build/StagEasy.app` abre com `open`, mostra a Rack, com AU
+INSERT visível e o estado vazio de timbre.
 
 ### 2. Tornar o app portátil (dependências)
 
@@ -131,21 +133,21 @@ Verificação: DMG monta e mostra app, atalho e `LICENSES/`.
 1. Montar o DMG em outro Mac sem Homebrew (ou copiar o DMG com quarentena).
 2. Arrastar para `/Applications`.
 3. Abrir pelo Finder, sem `xattr -d`: clique direito > Abrir na primeira vez.
-4. Conferir: Rack na raiz, nenhum insert AU, nenhum timbre de fábrica e o estado
-   vazio explicando como carregar um SF2 ou WAV.
+4. Conferir: Rack na raiz, AU INSERT visível (nenhum AU carregado por padrão),
+   nenhum timbre de fábrica e o estado vazio explicando como carregar um SF2 ou WAV.
 5. Carregar um SF2 do usuário: drumpad e pads tocam, teclado MIDI responde,
    preset salvo em `~/Library/Application Support/StagEasy/`.
 6. Desmontar e apagar o app. Repetir uma vez.
 
-Verificação: abre sem crash e sem depender de `/opt/homebrew`, sem AU carregado,
-e toca som depois que o usuário carrega o SF2 dele.
+Verificação: abre sem crash e sem depender de `/opt/homebrew`, adiciona um AU de
+efeito quando existe um instalado, e toca som depois que o usuário carrega o SF2.
 
 ### 7. Automação e release
 
 1. Script `scripts/package-dmg.sh` com as etapas 0–3 (ad-hoc, sem hardened
-   runtime) e 5: build, remoção de AU, cópia das dylibs com `install_name_tool`
-   e `@rpath`, assinatura ad-hoc de dentro para fora, DMG e `LICENSES/` com
-   `LICENSES/source/`.
+   runtime) e 5: build, checagem de que nenhum timbre nem plugin AU foi copiado,
+   cópia das dylibs com `install_name_tool` e `@rpath`, assinatura ad-hoc de dentro
+   para fora, DMG e `LICENSES/` com `LICENSES/source/`.
 2. Criar repo público no GitHub na conta `llldc21`, adicionar `origin` e enviar
    o histórico inicial.
 3. Tag `v0.1.0` e DMG (com `LICENSES/` e `LICENSES/source/`) anexado na release.
@@ -176,8 +178,9 @@ público tem tag `v0.1.0` e release com o DMG.
   binário segue essas licenças, com textos e fonte correspondente em `LICENSES/`.
 - **Sem timbre de fábrica**: o app abre mudo de propósito. O primeiro uso precisa
   do estado vazio indicando onde carregar o SF2/WAV do usuário.
-- **Remoção de AU**: feature do V1 sai do app empacotado por decisão do dono.
-  Preset antigo com AU não pode quebrar a abertura.
+- **AU de terceiros**: plugins vêm do sistema ou do usuário e não são bundled.
+  Preset com AU ausente não pode quebrar a abertura. Um AU com defeito pode
+  derrubar o app; por isso ele só carrega por ação do usuário.
 - **Notarização rejeita** código aninhado não assinado. Só relevante quando a
   identidade existir; corrigir a etapa 3 antes da 4.
 - **Intel** fica de fora no V1 arm64.
@@ -187,8 +190,8 @@ público tem tag `v0.1.0` e release com o DMG.
 ## Critérios de aceite
 
 - P1: build de release arm64 abre e mostra a Rack.
-- P2: app empacotado não carrega nenhum AU: sem UI de insert e sem host de AU de
-  efeito. Preset antigo com campos de AU abre sem carregar AU.
+- P2: app empacotado tem AU INSERT e hospeda AUs de efeito instalados. Nenhum AU
+  é copiado para o bundle. Preset com AU ausente abre e reporta o erro.
 - P3: entrega ad-hoc sem hardened runtime e sem `disable-library-validation`.
   Entitlements sem sandbox. `allow-jit` só se comprovadamente necessário, e só
   quando o hardened runtime voltar com Developer ID.
@@ -206,9 +209,9 @@ público tem tag `v0.1.0` e release com o DMG.
 - P9a: auditoria de licenças do bundle e dos pacotes npm: todas open-source,
   nenhuma proprietária, todas listadas em `LICENSES/`; todo componente LGPL/GPL
   tem fonte correspondente em `LICENSES/source/`.
-- P9b: ao abrir, o app carrega apenas as libs open-source do bundle; nenhum AU
-  ou dylib de terceiro é carregado. Após a primeira execução, só sons do
-  usuário (SF2/WAV) entram por ação dele.
+- P9b: ao abrir, o app carrega apenas as libs open-source do bundle; nenhuma
+  dylib de terceiro é copiada para ele. AUs de efeito instalados entram só por
+  ação do usuário, assim como os sons (SF2/WAV).
 - P10: `scripts/package-dmg.sh` refaz o DMG do zero pelas etapas 0–3 (ad-hoc)
   e 5, incluindo a cópia das dylibs e `LICENSES/source/`.
 - P11: repo público `llldc21/stag-easy` com commit inicial, tag `v0.1.0` e
@@ -220,7 +223,7 @@ público tem tag `v0.1.0` e release com o DMG.
 
 - DMG arm64 gerado por script, assinado ad-hoc (sem hardened runtime), com `LICENSES/`.
 - Nenhuma referência a `/opt/homebrew` no bundle.
-- App abre por outro Mac com quarentena, sem insert AU e sem timbre de fábrica.
+- App abre por outro Mac com quarentena, com AU INSERT e sem timbre de fábrica.
 - Usuário carrega o SF2 dele e o som e o MIDI funcionam.
 - Repo público criado, tag `v0.1.0` e DMG na release.
 - Developer ID, notarização e grampo ficam para depois, quando houver identidade.

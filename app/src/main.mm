@@ -54,6 +54,14 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
       @"params" : params,
     }];
   }
+  NSMutableArray* auSlots = [NSMutableArray array];
+  for (const AppCore::AuStatus& slot : status.auSlots) {
+    [auSlots addObject:@{
+      @"id" : [NSString stringWithUTF8String:slot.id.c_str()],
+      @"name" : [NSString stringWithUTF8String:slot.name.c_str()],
+      @"bypassed" : @(slot.bypassed),
+    }];
+  }
   return @{
     @"type" : @"status",
     @"latency" : [NSString stringWithFormat:@"%.1f ms", status.latencyMs],
@@ -75,6 +83,8 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
     @"plugins" : plugins,
     @"drumTimbre" : [NSString stringWithUTF8String:status.drumTimbre.c_str()],
     @"continuousTimbre" : [NSString stringWithUTF8String:status.continuousTimbre.c_str()],
+    @"auSlots" : auSlots,
+    @"auRevision" : @(status.auRevision),
     @"drumVolume" : @(status.drumVolume),
     @"continuousVolume" : @(status.continuousVolume),
     @"lowCut" : @(status.lowCut),
@@ -122,6 +132,7 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
 @end
 
 @interface AppDelegate ()
+- (void)pickPluginAction;
 @end
 
 @implementation AppDelegate {
@@ -161,8 +172,8 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
 - (void)applicationWillTerminate:(NSNotification*)notification {
   (void)notification;
   if (_started) {
-    // Stop the audio before saving, so the preset snapshot does not race with
-    // the render thread.
+    // Stop the audio first: the AU state snapshot in savePreset must not race
+    // with the render thread.
     _core.stop();
     _core.saveSettings();
     std::string error;
@@ -259,6 +270,43 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
   [alert setInformativeText:message];
   [alert addButtonWithTitle:@"OK"];
   [alert runModal];
+}
+
+- (void)pickPluginAction {
+  const std::vector<stag::AuHost::Info> effects = stag::AuHost::listEffects();
+  if (effects.empty()) {
+    [self showError:@"Nenhum plugin AU de efeito encontrado nesta máquina."];
+    return;
+  }
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = @"Inserir plugin AU";
+  alert.informativeText = @"O efeito entra no master, antes dos efeitos internos.";
+  [alert addButtonWithTitle:@"Inserir"];
+  [alert addButtonWithTitle:@"Cancelar"];
+  NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 380, 26)
+                                                  pullsDown:NO];
+  for (const stag::AuHost::Info& effect : effects) {
+    NSString* name = [NSString stringWithUTF8String:effect.name.c_str()];
+    NSString* maker = [NSString stringWithUTF8String:effect.manufacturer.c_str()];
+    NSString* title = maker.length > 0
+        ? [NSString stringWithFormat:@"%@ · %@", name, maker]
+        : name;
+    [popup addItemWithTitle:title];
+    popup.lastItem.representedObject = [NSString stringWithUTF8String:effect.id.c_str()];
+  }
+  alert.accessoryView = popup;
+  if ([alert runModal] != NSAlertFirstButtonReturn) {
+    return;
+  }
+  NSString* selected = popup.selectedItem.representedObject;
+  if (selected == nil) {
+    return;
+  }
+  std::string error;
+  if (!_core.addAu(selected.UTF8String, error)) {
+    [self showError:[NSString stringWithFormat:@"Falha ao carregar o AU: %s", error.c_str()]];
+  }
+  [self pushStatus];
 }
 
 - (void)evaluate:(NSDictionary*)payload function:(NSString*)function {
@@ -493,6 +541,25 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
   } else if ([command isEqualToString:@"layerRemove"]) {
     std::string error;
     if (!_core.removeLayer([body[@"layer"] intValue], error)) {
+      [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
+    }
+    [self pushStatus];
+  } else if ([command isEqualToString:@"pickPlugin"]) {
+    [self pickPluginAction];
+  } else if ([command isEqualToString:@"openPluginUi"]) {
+    _core.openPluginEditor([body[@"index"] intValue]);
+  } else if ([command isEqualToString:@"setPluginBypass"]) {
+    _core.setAuBypassed([body[@"index"] intValue], [body[@"value"] boolValue]);
+    [self pushStatus];
+  } else if ([command isEqualToString:@"removePlugin"]) {
+    std::string error;
+    if (!_core.removeAu([body[@"index"] intValue], error)) {
+      [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
+    }
+    [self pushStatus];
+  } else if ([command isEqualToString:@"movePlugin"]) {
+    std::string error;
+    if (!_core.moveAu([body[@"index"] intValue], [body[@"delta"] intValue], error)) {
       [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
     }
     [self pushStatus];

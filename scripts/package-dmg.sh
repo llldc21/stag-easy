@@ -32,10 +32,9 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   "$APP/Contents/Info.plist")
 DMG="$ROOT/build/StagEasy-$VERSION-arm64.dmg"
 
-printf '== etapa 0: sem host de AU no app\n'
-if grep -rqs 'AuHost\|Inserir plugin AU' "$ROOT/app/src" "$ROOT/ui/src"; then
-  die "ainda há referência a AU no app"
-fi
+printf '== etapa 0: bundle sem arquivos de timbre\n'
+# Inserts AU usam plugins instalados no sistema/usuário; nada de AU é copiado
+# para o bundle. Só os timbres (.sf2/.wav) não pertencem ao pacote.
 if find "$APP" -type f \( -iname '*.sf2' -o -iname '*.wav' \) | grep -q .; then
   die "o bundle contém arquivo de timbre (.sf2/.wav)"
 fi

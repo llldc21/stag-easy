@@ -263,18 +263,33 @@ bool AppCore::loadInitialState(std::string& error) {
   master_.setVolume(preset_.masterVolume);
   master_.setReverbSend(preset_.masterReverb);
   applyPluginStates();
+  auSlots_.clear();
   {
-    // AU inserts are not part of the packaged app: keep every other plugin
-    // state and drop the AU entries, so an old preset still opens.
     std::vector<stag::PluginState> kept;
     kept.reserve(preset_.plugins.size());
     for (const stag::PluginState& plugin : preset_.plugins) {
       if (plugin.id.rfind("au:", 0) != 0) {
         kept.push_back(plugin);
+        continue;
       }
+      if (static_cast<int>(auSlots_.size()) >= kMaxAuSlots) {
+        error = "limite de " + std::to_string(kMaxAuSlots) + " AUs";
+        continue;
+      }
+      auto host = std::make_unique<stag::AuHost>();
+      std::string auError;
+      if (!host->prepare(audio_.sampleRate(), 1024, auError) ||
+          !host->load(plugin.id, plugin.state, auError)) {
+        error = auError; // a missing plugin is reported, but the app still runs
+        continue;
+      }
+      host->setBypassed(!plugin.enabled);
+      auSlots_.push_back(std::move(host));
+      kept.push_back(plugin);
     }
     preset_.plugins = std::move(kept);
   }
+  auRevision_ = 1;
   refreshStatusStrings();
 
   if (loaded.status != stag::LoadStatus::Ok) {
@@ -898,6 +913,13 @@ bool AppCore::removeLayer(int index, std::string& error) {
 bool AppCore::savePreset(std::string& error) {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
   preset_.id = "main";
+  const std::vector<std::size_t> auIndices = auPluginIndices();
+  for (std::size_t i = 0; i < auSlots_.size() && i < auIndices.size(); ++i) {
+    stag::PluginState& plugin = preset_.plugins[auIndices[i]];
+    plugin.name = auSlots_[i]->name();
+    plugin.state = auSlots_[i]->stateBase64();
+    plugin.enabled = !auSlots_[i]->bypassed();
+  }
   if (preset_.layers.size() != static_cast<std::size_t>(layerCount_)) {
     preset_.layers.resize(static_cast<std::size_t>(layerCount_));
   }
@@ -915,6 +937,16 @@ bool AppCore::saveSettings() {
   stag::SettingsStore store(support_ / "settings.json");
   std::string error;
   return store.save(settings_, error);
+}
+
+std::vector<std::size_t> AppCore::auPluginIndices() const {
+  std::vector<std::size_t> indices;
+  for (std::size_t i = 0; i < preset_.plugins.size(); ++i) {
+    if (preset_.plugins[i].id.rfind("au:", 0) == 0) {
+      indices.push_back(i);
+    }
+  }
+  return indices;
 }
 
 bool AppCore::reopenAudioLocked(int bufferSize, double oldRate, std::string& error) {
@@ -940,6 +972,110 @@ bool AppCore::reopenAudioLocked(int bufferSize, double oldRate, std::string& err
   }
   ready_.store(true);
   return true;
+}
+
+bool AppCore::addAu(const std::string& id, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (static_cast<int>(auSlots_.size()) >= kMaxAuSlots) {
+    error = "limite de " + std::to_string(kMaxAuSlots) + " AUs";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  const double sampleRate = audio_.sampleRate();
+  ready_.store(false);
+  audio_.close();
+
+  auto host = std::make_unique<stag::AuHost>();
+  const bool ok = host->prepare(sampleRate, 1024, error) && host->load(id, "", error);
+  if (ok) {
+    host->setBypassed(false);
+    auSlots_.push_back(std::move(host));
+    stag::PluginState entry;
+    entry.id = id;
+    entry.name = auSlots_.back()->name();
+    entry.enabled = true;
+    preset_.plugins.push_back(std::move(entry));
+    ++auRevision_;
+    std::string saveError;
+    savePreset(saveError); // audio is stopped, so the AU state snapshot is safe
+  }
+  if (!reopenAudioLocked(oldBuffer, oldRate, error)) {
+    return false;
+  }
+  return ok;
+}
+
+bool AppCore::removeAu(int index, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (index < 0 || index >= static_cast<int>(auSlots_.size())) {
+    error = "AU inválido";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  ready_.store(false);
+  audio_.close();
+
+  auSlots_[static_cast<std::size_t>(index)]->unload();
+  auSlots_.erase(auSlots_.begin() + index);
+  const std::vector<std::size_t> indices = auPluginIndices();
+  if (index < static_cast<int>(indices.size())) {
+    preset_.plugins.erase(preset_.plugins.begin() +
+                          static_cast<std::ptrdiff_t>(indices[static_cast<std::size_t>(index)]));
+  }
+  ++auRevision_;
+  std::string saveError;
+  savePreset(saveError); // audio is stopped, so the AU state snapshot is safe
+
+  return reopenAudioLocked(oldBuffer, oldRate, error);
+}
+
+bool AppCore::moveAu(int index, int delta, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  const int target = index + delta;
+  if (index < 0 || index >= static_cast<int>(auSlots_.size()) || target < 0 ||
+      target >= static_cast<int>(auSlots_.size())) {
+    error = "posição inválida";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  ready_.store(false);
+  audio_.close();
+
+  std::swap(auSlots_[static_cast<std::size_t>(index)],
+            auSlots_[static_cast<std::size_t>(target)]);
+  const std::vector<std::size_t> indices = auPluginIndices();
+  if (index < static_cast<int>(indices.size()) && target < static_cast<int>(indices.size())) {
+    std::swap(preset_.plugins[indices[static_cast<std::size_t>(index)]],
+              preset_.plugins[indices[static_cast<std::size_t>(target)]]);
+  }
+  ++auRevision_;
+  std::string saveError;
+  savePreset(saveError);
+
+  return reopenAudioLocked(oldBuffer, oldRate, error);
+}
+
+void AppCore::setAuBypassed(int index, bool bypassed) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (index < 0 || index >= static_cast<int>(auSlots_.size())) {
+    return;
+  }
+  auSlots_[static_cast<std::size_t>(index)]->setBypassed(bypassed);
+  const std::vector<std::size_t> indices = auPluginIndices();
+  if (index < static_cast<int>(indices.size())) {
+    preset_.plugins[indices[static_cast<std::size_t>(index)]].enabled = !bypassed;
+  }
+  ++auRevision_;
+}
+
+void AppCore::openPluginEditor(int index) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (index >= 0 && index < static_cast<int>(auSlots_.size())) {
+    auSlots_[static_cast<std::size_t>(index)]->openEditor();
+  }
 }
 
 void AppCore::recordEvent(const stag::MidiEvent& event) {
@@ -1123,6 +1259,9 @@ void AppCore::render(float* outL, float* outR, int numSamples) {
   }
   if (continuousWavLoaded_) {
     continuousWav_.render(outL, outR, numSamples);
+  }
+  for (const auto& host : auSlots_) {
+    host->process(outL, outR, numSamples);
   }
   master_.render(outL, outR, numSamples);
 
@@ -1483,6 +1622,14 @@ AppCore::Status AppCore::status() const {
       entry.midiChannel = layer.midiChannel;
       status.layers.push_back(entry);
     }
+    for (const auto& host : auSlots_) {
+      AuStatus entry;
+      entry.id = host->pluginId();
+      entry.name = host->name();
+      entry.bypassed = host->bypassed();
+      status.auSlots.push_back(std::move(entry));
+    }
+    status.auRevision = auRevision_;
   }
   {
     std::lock_guard<std::mutex> lock(statusMutex_);
@@ -1680,6 +1827,38 @@ int AppCore::runSelfTest() {
           handled = core.takeFinishedRecording(path, recordError);
           if (!handled) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          }
+        }
+        // AU slots: add two, reorder, bypass, remove.
+        {
+          std::string auError;
+          bool auOk = false;
+          std::string auId;
+          for (const stag::AuHost::Info& effect : stag::AuHost::listEffects()) {
+            if (effect.manufacturer != "Apple") {
+              continue;
+            }
+            if (core.addAu(effect.id, auError)) {
+              auOk = true;
+              auId = effect.id;
+              break;
+            }
+          }
+          if (!auOk) {
+            std::printf("SKIP au slots: no Apple AU loaded\n");
+          } else {
+            auOk = core.addAu(auId, auError) && core.moveAu(0, 1, auError);
+            core.setAuBypassed(0, true);
+            auOk = auOk && core.status().auSlots.size() == 2 &&
+                   core.status().auSlots[0].bypassed;
+            auOk = auOk && core.removeAu(0, auError) && core.removeAu(0, auError) &&
+                   core.status().auSlots.empty();
+            if (auOk) {
+              std::printf("PASS au slots\n");
+            } else {
+              std::printf("FAIL au slots: %s\n", auError.c_str());
+              ++failures;
+            }
           }
         }
         core.stop();
