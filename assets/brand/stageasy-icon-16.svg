@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- StagEasy · Arpejo para 16 px: teclas grossas, sem entalhes. -->
+  <rect width="16" height="16" rx="3" fill="#121417"/>
+  <g fill="#F5F1E8">
+    <rect x="1.6" y="7" width="2" height="6" rx="0.6"/>
+    <rect x="4.1" y="4.5" width="2" height="8.5" rx="0.6"/>
+    <rect x="9.1" y="5.5" width="2" height="7.5" rx="0.6"/>
+    <rect x="11.6" y="8" width="2" height="5" rx="0.6"/>
+  </g>
+  <rect x="6.6" y="3" width="2" height="10" rx="0.6" fill="#FFB43A"/>
+</svg>

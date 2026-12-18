@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- StagEasy · Arpejo mono: um tom, tecla que soa só em contorno. -->
+  <rect width="512" height="512" rx="112" fill="#121417"/>
+  <g fill="#F5F1E8">
+    <rect x="86" y="234" width="52" height="156" rx="12"/>
+    <rect x="158" y="182" width="52" height="208" rx="12"/>
+    <rect x="302" y="194" width="52" height="196" rx="12"/>
+    <rect x="374" y="242" width="52" height="148" rx="12"/>
+  </g>
+  <rect x="234" y="144" width="44" height="242" rx="8" fill="none" stroke="#F5F1E8" stroke-width="4"/>
+  <g fill="#121417">
+    <rect x="102" y="234" width="20" height="42" rx="5"/>
+    <rect x="174" y="182" width="20" height="42" rx="5"/>
+    <rect x="246" y="140" width="20" height="42" rx="5"/>
+    <rect x="318" y="194" width="20" height="42" rx="5"/>
+    <rect x="390" y="242" width="20" height="42" rx="5"/>
+  </g>
+</svg>

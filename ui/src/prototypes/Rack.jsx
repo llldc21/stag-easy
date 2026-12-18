@@ -36,12 +36,12 @@ function MasterMeter() {
         {Array.from({ length: 22 }).map((_, i) => {
           const threshold = (i / 22) * 100
           const on = level > threshold
-          const color = i > 18 ? '#f87171' : i > 14 ? '#f5b544' : '#3ddc84'
+          const color = i > 18 ? 'var(--color-coral)' : i > 14 ? 'var(--color-spot)' : 'var(--color-signal)'
           return (
             <div
               key={i}
               className="h-full w-1 rounded-[1px]"
-              style={{ background: on ? color : '#1c2129' }}
+              style={{ background: on ? color : 'var(--color-line)' }}
             />
           )
         })}
@@ -60,7 +60,7 @@ const TIMBRES = [
   { group: 'WAV', items: ['sub-c2.wav'] },
 ]
 
-const PALETTE = ['#f5b544', '#a78bfa', '#22d3ee', '#4ade80', '#f472b6', '#fb923c', '#60a5fa', '#facc15']
+const PALETTE = ['var(--color-spot)', 'var(--color-spot)', 'var(--color-signal)', 'var(--color-signal)', 'var(--color-coral)', 'var(--color-spot)', 'var(--color-signal)', 'var(--color-spot)']
 
 // One layer pushed by the native engine, in the shape the Rack already uses.
 const fromNative = (layer, index) => ({
@@ -119,14 +119,14 @@ function TopBar({ active, onPrev, onNext, onImport, snapshot }) {
   const current = entries[index]
   const presetName = live.preset || preset.name
   return (
-    <header className="flex h-14 shrink-0 items-center gap-5 border-b border-white/8 bg-[#0d1014] px-4">
+    <header className="flex h-14 shrink-0 items-center gap-5 border-b border-white/8 bg-surface px-4">
       <div className="flex items-center gap-2.5">
         <div className="flex items-end gap-0.5">
           {[9, 14, 6, 11].map((h, i) => (
-            <div key={i} className="w-[3px] rounded-sm bg-[#f5b544]" style={{ height: h }} />
+            <div key={i} className="w-[3px] rounded-sm bg-spot" style={{ height: h }} />
           ))}
         </div>
-        <span className="text-[13px] font-semibold tracking-tight">StagEasy</span>
+        <span className="text-[13px] font-display font-semibold tracking-tight">StagEasy</span>
       </div>
 
       <div className="h-6 w-px bg-white/10" />
@@ -147,7 +147,7 @@ function TopBar({ active, onPrev, onNext, onImport, snapshot }) {
               <span
                 title="Alterações não salvas"
                 aria-label="Alterações não salvas"
-                className="size-1.5 shrink-0 rounded-full bg-[#f5b544]"
+                className="size-1.5 shrink-0 rounded-full bg-spot"
               />
             )}
           </div>
@@ -183,17 +183,17 @@ function TopBar({ active, onPrev, onNext, onImport, snapshot }) {
           aria-label={live.recording ? 'Parar gravação MIDI' : 'Gravar MIDI'}
           className={`flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[9px] outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
             live.recording
-              ? 'border-red-400/60 bg-red-400/15 text-red-200'
+              ? 'border-coral/60 bg-coral/15 text-coral'
               : 'border-white/12 text-white/45 hover:border-white/25 hover:text-white'
           }`}
         >
           <span
-            className={`size-2 rounded-full bg-red-400 ${live.recording ? 'animate-pulse' : 'opacity-45'}`}
+            className={`size-2 rounded-full bg-coral ${live.recording ? 'animate-pulse' : 'opacity-45'}`}
           />
           {live.recording ? `STOP ${live.recorded ?? 0}` : 'REC'}
         </button>
         <div className="flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-emerald-300 shadow-[0_0_6px_#34d399]" />
+          <span className="size-1.5 rounded-full bg-signal shadow-[0_0_6px_var(--color-signal)]" />
           <span className="font-mono text-[9px] text-white/40">MIDI</span>
         </div>
         <div className="hidden items-center gap-4 font-mono text-[10px] text-white/40 lg:flex">
@@ -226,9 +226,9 @@ const CONTINUOUS_PADS = [
     label,
     flat: FLAT_NAMES[label] ?? null,
     note: 36 + i,
-    color: FLAT_NAMES[label] ? '#a78bfa' : '#22d3ee',
+    color: FLAT_NAMES[label] ? 'var(--color-spot)' : 'var(--color-signal)',
   })),
-  { label: 'Noise', flat: null, note: null, color: '#f472b6' },
+  { label: 'Noise', flat: null, note: null, color: 'var(--color-coral)' },
 ]
 
 const PAD_BASE =
@@ -263,7 +263,7 @@ function ContinuousPad({ label, flat, note, color, active, onToggle }) {
         <span>{note ?? 'FX'}</span>
         <span
           className="size-1.5 rounded-full"
-          style={{ background: active ? color : '#3a4048', boxShadow: active ? `0 0 6px ${color}` : undefined }}
+          style={{ background: active ? color : 'var(--color-line-strong)', boxShadow: active ? `0 0 6px ${color}` : undefined }}
         />
       </span>
     </button>
@@ -446,12 +446,12 @@ function DrumPad({ label, note, timbre, onHit }) {
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-label={`Pad ${label}, nota ${note}, ${stateLabel}`}
-        className={`${PAD_BASE} aspect-square w-full touch-none select-none [-webkit-touch-callout:none] active:border-[#f5b544]/50 active:from-[#f5b544]/25`}
+        className={`${PAD_BASE} aspect-square w-full touch-none select-none [-webkit-touch-callout:none] active:border-spot/50 active:from-spot/25`}
       >
         <span
           key={flash}
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 rounded-md bg-[#f5b544] ${
+          className={`pointer-events-none absolute inset-0 rounded-md bg-spot ${
             flash ? 'pad-flash' : 'opacity-0'
           }`}
         />
@@ -469,7 +469,7 @@ function DrumPad({ label, note, timbre, onHit }) {
             aria-label={loaded ? `Timbre ${name}` : 'Sem timbre'}
             className={
               loaded
-                ? 'max-w-10 truncate rounded bg-[#f5b544]/20 px-1 text-[#f5b544]'
+                ? 'max-w-10 truncate rounded bg-spot/20 px-1 text-spot'
                 : 'rounded border border-dashed border-white/25 px-1 text-white/40'
             }
           >
@@ -483,7 +483,7 @@ function DrumPad({ label, note, timbre, onHit }) {
         aria-expanded={menuOpen}
         aria-label={`Opções do pad ${label}`}
         onClick={() => (menuOpen ? closeMenu() : openMenu())}
-        className="pad-menu-button absolute top-1 right-1 z-20 grid place-items-center rounded border border-white/10 bg-[#0d1014]/90 font-mono text-[10px] text-white/50 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+        className="pad-menu-button absolute top-1 right-1 z-20 grid place-items-center rounded border border-white/10 bg-surface/90 font-mono text-[10px] text-white/50 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
       >
         ⋯
       </button>
@@ -493,7 +493,7 @@ function DrumPad({ label, note, timbre, onHit }) {
           role="menu"
           aria-label={`Opções do pad ${label}`}
           onKeyDown={onMenuKeyDown}
-          className="absolute inset-x-0 top-full z-40 mt-1 min-w-40 rounded-md border border-white/12 bg-[#0d1014] p-1 shadow-[0_12px_40px_rgba(0,0,0,.6)]"
+          className="absolute inset-x-0 top-full z-40 mt-1 min-w-40 rounded-md border border-white/12 bg-surface p-1 shadow-[0_12px_40px_rgba(0,0,0,.6)]"
         >
           <p className="truncate px-2 py-1 font-mono text-[8px] tracking-wider text-white/35 uppercase">
             {loaded ? name : 'Sem timbre'}
@@ -570,7 +570,7 @@ function Drumpad() {
   }
 
   return (
-    <aside className="flex min-h-0 flex-col border-r border-white/8 bg-[#0a0c0f]">
+    <aside className="flex min-h-0 flex-col border-r border-white/8 bg-ink">
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
         <h2 className="font-mono text-[10px] tracking-[0.14em] text-white/40">DRUMPAD</h2>
         <span className="font-mono text-[8px] text-white/30">VOL {drumVolume}%</span>
@@ -579,7 +579,7 @@ function Drumpad() {
         label="Volume do drumpad"
         value={drumVolume}
         onChange={(value) => changePadVolume('drum', setDrumVolume, value)}
-        color="#f5b544"
+        color="var(--color-spot)"
         inputRef={drumVolumeRef}
       />
       <div className="grid grid-cols-3 gap-1.5 px-3 pb-3">
@@ -609,7 +609,7 @@ function Drumpad() {
         label="Volume dos pads contínuos"
         value={continuousVolume}
         onChange={(value) => changePadVolume('continuous', setContinuousVolume, value)}
-        color="#22d3ee"
+        color="var(--color-signal)"
         inputRef={continuousVolumeRef}
       />
       <div className="grid grid-cols-3 gap-1.5 px-3 pb-3">
@@ -641,7 +641,7 @@ function LayerRow({ layer, index, selected, onSelect, onChange, onDetails, onRem
       onClick={() => onSelect(layer.id)}
       className={`group relative grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_34px_auto_auto] items-center gap-x-4 rounded-lg border px-3 py-2.5 ${
         selected
-          ? 'border-[#f5b544]/35 bg-[#f5b544]/[.05]'
+          ? 'border-spot/35 bg-spot/[.05]'
           : 'border-white/6 bg-white/[.02] hover:border-white/15 hover:bg-white/[.04]'
       }`}
     >
@@ -715,7 +715,7 @@ function LayerRow({ layer, index, selected, onSelect, onChange, onDetails, onRem
             active={layer.muted}
             onClick={() => set({ muted: !layer.muted })}
             label={`Mudo em ${layer.name}`}
-            activeClass="border-red-400 bg-red-400 text-black"
+            activeClass="border-coral bg-coral text-black"
           >
             M
           </MiniButton>
@@ -723,7 +723,7 @@ function LayerRow({ layer, index, selected, onSelect, onChange, onDetails, onRem
             active={layer.solo}
             onClick={() => set({ solo: !layer.solo })}
             label={`Solo em ${layer.name}`}
-            activeClass="border-amber-300 bg-amber-300 text-black"
+            activeClass="border-spot bg-spot text-black"
           >
             S
           </MiniButton>
@@ -739,7 +739,7 @@ function LayerRow({ layer, index, selected, onSelect, onChange, onDetails, onRem
           }}
           aria-label={`Remover ${layer.name}`}
           title={`Remover ${layer.name}`}
-          className="grid size-7 place-items-center rounded-md border border-white/10 text-[13px] text-white/30 outline-none hover:border-red-400/40 hover:text-red-300 focus-visible:ring-2 focus-visible:ring-white/50"
+          className="grid size-7 place-items-center rounded-md border border-white/10 text-[13px] text-white/30 outline-none hover:border-coral/40 hover:text-coral focus-visible:ring-2 focus-visible:ring-white/50"
         >
           ×
         </button>
@@ -761,7 +761,7 @@ function LayerRow({ layer, index, selected, onSelect, onChange, onDetails, onRem
 
 function LayerStack({ layers, selectedId, onSelect, onChange, onAdd, onRemove, onDetails }) {
   return (
-    <section className="flex min-h-0 min-w-0 flex-col bg-[#0b0d10]">
+    <section className="flex min-h-0 min-w-0 flex-col bg-ink">
       <div className="flex items-center justify-between px-4 pt-3 pb-2">
         <div className="flex items-baseline gap-2">
           <h2 className="font-mono text-[10px] tracking-[0.14em] text-white/40">CAMADAS</h2>
@@ -835,7 +835,7 @@ function AuSlots({ slots }) {
               <span
                 aria-hidden="true"
                 className={`size-1.5 shrink-0 rounded-full ${
-                  au.bypassed ? 'bg-white/25' : 'bg-emerald-300 shadow-[0_0_6px_#34d399]'
+                  au.bypassed ? 'bg-white/25' : 'bg-signal shadow-[0_0_6px_var(--color-signal)]'
                 }`}
               />
               <span className="min-w-0 flex-1 truncate text-[10px] text-white/70">
@@ -877,7 +877,7 @@ function AuSlots({ slots }) {
               </button>
               <button
                 type="button"
-                className={`${action} hover:border-red-400/40 hover:text-red-300`}
+                className={`${action} hover:border-coral/40 hover:text-coral`}
                 onClick={() => native.removePlugin(index)}
               >
                 Remover
@@ -908,7 +908,7 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
   const db = master > 0 ? (20 * Math.log10(master / 100)).toFixed(1) : '-∞'
 
   return (
-    <aside className="flex min-h-0 flex-col border-l border-white/8 bg-[#0a0c0f]">
+    <aside className="flex min-h-0 flex-col border-l border-white/8 bg-ink">
       <div className="flex items-center gap-2 border-b border-white/8 px-3 py-2.5">
         <span className="size-2 rounded-full" style={{ background: layer.color }} />
         <div className="min-w-0">
@@ -968,7 +968,7 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
               setMaster(value)
               native.setMaster(value)
             }}
-            color="#f5b544"
+            color="var(--color-spot)"
             height={72}
           />
           <MasterStripMeter className="h-[72px] w-2" />
@@ -979,7 +979,7 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
               setLowCut(value)
               native.setLowCut(value)
             }}
-            color="#f5b544"
+            color="var(--color-spot)"
             size={40}
             showValue={false}
           />
@@ -990,7 +990,7 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
                 native.savePreset()
                 setSaved(true)
               }}
-              className="rounded-md bg-[#f5b544] px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
+              className="rounded-md bg-spot px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
             >
               {saved && !live.dirty ? 'Preset salvo ✓' : 'Salvar preset'}
             </button>
@@ -1038,7 +1038,7 @@ function LayerDetail({ layer, onChange, onClose }) {
   }
 
   const field =
-    'w-full rounded-md border border-white/10 bg-[#12151a] px-2 py-1.5 font-mono text-[11px] text-white/80 outline-none focus:border-[#f5b544]/50'
+    'w-full rounded-md border border-white/10 bg-surface px-2 py-1.5 font-mono text-[11px] text-white/80 outline-none focus:border-spot/50'
 
   return (
     <div
@@ -1050,7 +1050,7 @@ function LayerDetail({ layer, onChange, onClose }) {
         aria-modal="true"
         aria-labelledby="layer-detail-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0d1014] shadow-[0_24px_80px_rgba(0,0,0,.7)]"
+        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-surface shadow-[0_24px_80px_rgba(0,0,0,.7)]"
       >
         <header className="flex items-center gap-3 border-b border-white/8 px-5 py-3">
           <span className="size-2.5 rounded-full" style={{ background: layer.color }} />
@@ -1097,7 +1097,7 @@ function LayerDetail({ layer, onChange, onClose }) {
                       onClick={() => set({ source: item, engine: item.endsWith('.wav') ? 'WAV' : 'SF2' })}
                       className={`flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[10px] outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
                         layer.source === item
-                          ? 'bg-[#f5b544]/12 text-[#f5b544]'
+                          ? 'bg-spot/12 text-spot'
                           : 'text-white/55 hover:bg-white/5 hover:text-white/85'
                       }`}
                     >
@@ -1201,7 +1201,7 @@ function LayerDetail({ layer, onChange, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md bg-[#f5b544] px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
+            className="rounded-md bg-spot px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
           >
             Concluído
           </button>
@@ -1290,7 +1290,7 @@ export default function Rack() {
           name: 'Nova camada',
           engine: 'SF2',
           source: 'selecione um timbre',
-          color: '#94a3b8',
+          color: 'var(--color-paper)',
           volume: 60,
           pan: 0,
           cutoff: 100,
@@ -1329,7 +1329,7 @@ export default function Rack() {
   }
 
   return (
-    <div className="flex h-screen min-h-[640px] flex-col bg-[#0b0d10] text-white/90">
+    <div className="flex h-screen min-h-[640px] flex-col bg-ink text-white/90">
       <TopBar
         active={activeSet}
         snapshot={setlistLive}
@@ -1365,7 +1365,7 @@ export default function Rack() {
           }
         />
       </div>
-      <footer className="flex h-8 shrink-0 items-center justify-between border-t border-white/8 bg-[#0d1014] px-4 font-mono text-[9px] text-white/30">
+      <footer className="flex h-8 shrink-0 items-center justify-between border-t border-white/8 bg-surface px-4 font-mono text-[9px] text-white/30">
         <span>MIDI · {live.midi} · {live.sampleRate}</span>
         <span className="hidden md:inline">Arraste faders e knobs · setas para ajuste fino · ⋯ abre os detalhes</span>
         {live.lastRecording ? (

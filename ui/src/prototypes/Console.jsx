@@ -44,15 +44,15 @@ function MasterStrip() {
   }
 
   return (
-    <div className="flex min-w-[170px] flex-col rounded-xl border border-[#38bdf8]/25 bg-[#0a1420] p-3">
+    <div className="flex min-w-[170px] flex-col rounded-xl border border-signal/25 bg-surface p-3">
       <div className="mb-3 flex items-center justify-between">
-        <span className="font-mono text-[10px] tracking-[0.14em] text-[#38bdf8]">MASTER</span>
-        <span className="size-1.5 rounded-full bg-emerald-300 shadow-[0_0_8px_#34d399]" />
+        <span className="font-mono text-[10px] tracking-[0.14em] text-signal">MASTER</span>
+        <span className="size-1.5 rounded-full bg-signal shadow-[0_0_8px_var(--color-signal)]" />
       </div>
       <PluginStack plugins={plugins} onChange={updatePlugins} compact />
       <div className="flex flex-1 items-stretch justify-center gap-5 pt-3">
         <Meter level={level} segments={24} className="w-3" />
-        <Fader label="Volume master" value={82} onChange={() => {}} color="#38bdf8" />
+        <Fader label="Volume master" value={82} onChange={() => {}} color="var(--color-signal)" />
       </div>
       <div className="mt-3 space-y-1 border-t border-white/8 pt-2 font-mono text-[9px] text-white/35">
         <div className="flex justify-between">
@@ -78,8 +78,8 @@ function ChannelStrip({ layer, index, selected, onSelect, onChange }) {
   return (
     <div
       onClick={() => onSelect(layer.id)}
-      className={`flex min-w-[128px] flex-1 cursor-pointer flex-col rounded-xl border bg-[#0c131d] p-3 transition ${
-        selected ? 'border-[#38bdf8]/50 ring-1 ring-[#38bdf8]/25' : 'border-[#1b2836] hover:border-[#2a3d50]'
+      className={`flex min-w-[128px] flex-1 cursor-pointer flex-col rounded-xl border bg-surface p-3 transition ${
+        selected ? 'border-signal/50 ring-1 ring-signal/25' : 'border-line hover:border-line-strong'
       }`}
     >
       <div className="mb-2 flex items-center gap-1.5">
@@ -103,7 +103,7 @@ function ChannelStrip({ layer, index, selected, onSelect, onChange }) {
           max={50}
           onChange={(v) => set({ pan: v })}
           unit=""
-          color="#38bdf8"
+          color="var(--color-signal)"
           size={38}
           showValue={false}
         />
@@ -129,7 +129,7 @@ function ChannelStrip({ layer, index, selected, onSelect, onChange }) {
           active={layer.muted}
           onClick={() => set({ muted: !layer.muted })}
           label={`Mudo em ${layer.name}`}
-          activeClass="border-red-400 bg-red-400 text-black"
+          activeClass="border-coral bg-coral text-black"
         >
           M
         </MiniButton>
@@ -137,7 +137,7 @@ function ChannelStrip({ layer, index, selected, onSelect, onChange }) {
           active={layer.solo}
           onClick={() => set({ solo: !layer.solo })}
           label={`Solo em ${layer.name}`}
-          activeClass="border-amber-300 bg-amber-300 text-black"
+          activeClass="border-spot bg-spot text-black"
         >
           S
         </MiniButton>
@@ -158,13 +158,13 @@ export default function Console() {
   const update = (next) => setLayers((ls) => ls.map((l) => (l.id === next.id ? next : l)))
 
   return (
-    <div className="flex h-screen min-h-[640px] flex-col bg-[#070b12] text-slate-200">
-      <header className="flex shrink-0 items-center gap-6 border-b border-[#16222f] px-5 py-3">
+    <div className="flex h-screen min-h-[640px] flex-col bg-ink text-paper">
+      <header className="flex shrink-0 items-center gap-6 border-b border-surface px-5 py-3">
         <div>
-          <div className="font-mono text-[9px] tracking-[0.16em] text-[#38bdf8]/70">
+          <div className="font-mono text-[9px] tracking-[0.16em] text-signal/70">
             {preset.bank}
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">{setlist[activeSet].name}</h1>
+          <h1 className="text-xl font-display font-semibold tracking-tight">{setlist[activeSet].name}</h1>
         </div>
 
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
@@ -173,9 +173,9 @@ export default function Console() {
               key={s.id}
               type="button"
               onClick={() => setActiveSet(i)}
-              className={`shrink-0 rounded-md border px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] ${
+              className={`shrink-0 rounded-md border px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-signal ${
                 i === activeSet
-                  ? 'border-[#38bdf8]/50 bg-[#38bdf8]/12 text-white'
+                  ? 'border-signal/50 bg-signal/12 text-white'
                   : 'border-transparent text-white/35 hover:bg-white/5 hover:text-white/70'
               }`}
             >
@@ -189,7 +189,7 @@ export default function Console() {
           <span>{preset.bpm} BPM</span>
           <span>{setlist[activeSet].key}</span>
           <span className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-emerald-300" /> MIDI
+            <span className="size-1.5 rounded-full bg-signal" /> MIDI
           </span>
         </div>
       </header>
@@ -208,7 +208,7 @@ export default function Console() {
         <MasterStrip />
       </main>
 
-      <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#16222f] px-5 font-mono text-[9px] text-white/25">
+      <footer className="flex h-9 shrink-0 items-center justify-between border-t border-surface px-5 font-mono text-[9px] text-white/25">
         <span>{layers.length} camadas · {status.midiDevice}</span>
         <span>Arraste os faders · M/S por faixa · setlist no topo</span>
         <span>48 kHz · 256 samples</span>

@@ -48,22 +48,22 @@ export default function Focus() {
   }
 
   return (
-    <div className="flex h-screen min-h-[640px] flex-col bg-[#0a0908] text-white/90">
+    <div className="flex h-screen min-h-[640px] flex-col bg-ink text-white/90">
       <header className="flex shrink-0 items-center gap-4 px-8 py-5">
         <div className="flex items-center gap-2.5">
           <div className="flex items-end gap-0.5">
             {[9, 14, 6, 11].map((h, i) => (
-              <div key={i} className="w-[3px] rounded-sm bg-[#f97362]" style={{ height: h }} />
+              <div key={i} className="w-[3px] rounded-sm bg-coral" style={{ height: h }} />
             ))}
           </div>
-          <span className="text-[13px] font-semibold tracking-tight">StagEasy</span>
+          <span className="text-[13px] font-display font-semibold tracking-tight">StagEasy</span>
         </div>
         <span className="rounded-full border border-white/10 px-2 py-0.5 font-mono text-[9px] tracking-wider text-white/35">
           MODO SHOW
         </span>
         <div className="ml-auto flex items-center gap-5 font-mono text-[10px] text-white/35">
           <span className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-emerald-300 shadow-[0_0_6px_#34d399]" />
+            <span className="size-1.5 rounded-full bg-signal shadow-[0_0_6px_var(--color-signal)]" />
             MIDI
           </span>
           <span>{status.latency}</span>
@@ -85,15 +85,15 @@ export default function Focus() {
                 type="button"
                 onClick={() => goToSong(i)}
                 aria-current={active ? 'true' : undefined}
-                className={`group relative rounded-lg px-3 py-2.5 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-[#f97362] ${
-                  active ? 'bg-[#f97362]/10' : 'hover:bg-white/[.04]'
+                className={`group relative rounded-lg px-3 py-2.5 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-coral ${
+                  active ? 'bg-coral/10' : 'hover:bg-white/[.04]'
                 }`}
               >
                 {active && (
-                  <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-[#f97362]" />
+                  <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-coral" />
                 )}
                 <div className="flex items-baseline justify-between">
-                  <span className={`font-mono text-[10px] ${active ? 'text-[#f97362]' : 'text-white/25'}`}>
+                  <span className={`font-mono text-[10px] ${active ? 'text-coral' : 'text-white/25'}`}>
                     {entry.scenes?.[0]?.label ?? entry.scene}
                   </span>
                   <span className="font-mono text-[9px] text-white/25">{entry.key}</span>
@@ -110,10 +110,10 @@ export default function Focus() {
         </nav>
 
         <main className="flex min-h-0 flex-col pb-6">
-          <div className="font-mono text-[10px] tracking-[0.2em] text-[#f97362]/70">
+          <div className="font-mono text-[10px] tracking-[0.2em] text-coral/70">
             TOCANDO AGORA
           </div>
-          <h1 className="mt-2 text-5xl leading-[0.95] font-semibold tracking-tight xl:text-6xl">
+          <h1 className="mt-2 text-5xl font-display leading-[0.95] font-semibold tracking-tight xl:text-6xl">
             {song?.name}
           </h1>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-[12px] text-white/35">
@@ -138,9 +138,9 @@ export default function Focus() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSceneIndex(i)}
-                  className={`rounded-full border px-3 py-1 text-[10px] outline-none transition focus-visible:ring-2 focus-visible:ring-[#f97362] ${
+                  className={`rounded-full border px-3 py-1 text-[10px] outline-none transition focus-visible:ring-2 focus-visible:ring-coral ${
                     active
-                      ? 'border-[#f97362]/45 bg-[#f97362]/12 text-[#f97362]'
+                      ? 'border-coral/45 bg-coral/12 text-coral'
                       : 'border-white/10 text-white/45 hover:border-white/25 hover:text-white/75'
                   }`}
                 >
@@ -209,12 +209,12 @@ export default function Focus() {
         <div className="flex h-2 flex-1 items-center gap-[2px]" aria-hidden="true">
           {Array.from({ length: 48 }).map((_, i) => {
             const on = i < 18
-            const color = i > 40 ? '#f87171' : i > 32 ? '#f5b544' : '#3ddc84'
+            const color = i > 40 ? 'var(--color-coral)' : i > 32 ? 'var(--color-spot)' : 'var(--color-signal)'
             return (
               <div
                 key={i}
                 className="h-full flex-1 rounded-[1px]"
-                style={{ background: on ? color : '#1b2028' }}
+                style={{ background: on ? color : 'var(--color-line)' }}
               />
             )
           })}
