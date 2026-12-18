@@ -380,4 +380,97 @@ json_object* presetToJson(const Preset& preset) {
   return root;
 }
 
+namespace {
+
+bool extrasEqual(const std::vector<std::pair<std::string, std::string>>& a,
+                 const std::vector<std::pair<std::string, std::string>>& b) {
+  return a == b;
+}
+
+bool ccMapEqual(const std::vector<CcMapEntry>& a, const std::vector<CcMapEntry>& b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].cc != b[i].cc || a[i].target != b[i].target) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool layerEqual(const LayerData& a, const LayerData& b) {
+  return a.id == b.id && a.name == b.name && a.color == b.color &&
+         a.samplePath == b.samplePath && a.enabled == b.enabled && a.mute == b.mute &&
+         a.solo == b.solo && a.volume == b.volume && a.pan == b.pan &&
+         a.cutoff == b.cutoff && a.reverb == b.reverb && a.attack == b.attack &&
+         a.velocity == b.velocity && a.release == b.release && a.noteLow == b.noteLow &&
+         a.noteHigh == b.noteHigh && a.velLow == b.velLow && a.velHigh == b.velHigh &&
+         a.transpose == b.transpose && a.midiChannel == b.midiChannel &&
+         ccMapEqual(a.ccMap, b.ccMap) && extrasEqual(a.extras, b.extras);
+}
+
+bool pluginEqual(const PluginState& a, const PluginState& b) {
+  return a.id == b.id && a.name == b.name && a.enabled == b.enabled &&
+         a.params == b.params && a.state == b.state;
+}
+
+bool pluginListEqualIgnoringCount(const std::vector<PluginState>& a,
+                                 const std::vector<PluginState>& b) {
+  // Compare by id, not by position: reordering or removing an effect is not a
+  // content change under the owner's rule.
+  const auto samePlugin = [](const std::vector<PluginState>& list,
+                             const PluginState& plugin) {
+    return std::any_of(list.begin(), list.end(), [&plugin](const PluginState& other) {
+      return other.id == plugin.id && pluginEqual(other, plugin);
+    });
+  };
+  const auto hasId = [](const std::vector<PluginState>& list, const std::string& id) {
+    return std::any_of(list.begin(), list.end(),
+                       [&id](const PluginState& plugin) { return plugin.id == id; });
+  };
+  for (const PluginState& plugin : a) {
+    if (hasId(b, plugin.id) && !samePlugin(b, plugin)) {
+      return false;
+    }
+  }
+  for (const PluginState& plugin : b) {
+    if (hasId(a, plugin.id) && !samePlugin(a, plugin)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+bool presetNeedsSave(const Preset& saved, const Preset& current) {
+  if (saved.name != current.name || saved.bank != current.bank ||
+      saved.bpm != current.bpm || saved.masterReverb != current.masterReverb ||
+      saved.drumpadOctave != current.drumpadOctave ||
+      saved.drumpadContinuous != current.drumpadContinuous ||
+      saved.drumPadsSpecified != current.drumPadsSpecified ||
+      !extrasEqual(saved.extras, current.extras) ||
+      !pluginListEqualIgnoringCount(saved.plugins, current.plugins)) {
+    return true;
+  }
+  // masterVolume is deliberately ignored.
+  if (saved.layers.size() != current.layers.size() ||
+      saved.drumPads.size() != current.drumPads.size()) {
+    return true;
+  }
+  for (std::size_t i = 0; i < saved.layers.size(); ++i) {
+    if (!layerEqual(saved.layers[i], current.layers[i])) {
+      return true;
+    }
+  }
+  for (std::size_t i = 0; i < saved.drumPads.size(); ++i) {
+    if (saved.drumPads[i].note != current.drumPads[i].note ||
+        saved.drumPads[i].path != current.drumPads[i].path) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace stag

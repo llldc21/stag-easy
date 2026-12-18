@@ -65,6 +65,16 @@ substitui), com limite de 64 MB por pad e 256 MB no total. O `settings.json`
 antigo só semeia os pads na primeira migração. Um SF2 melódico toca a nota do pad
 como som melódico.
 
+Trocar de música pela setlist (botões, teclado ou clique na lista) carrega o
+preset da entrada: camadas, master, AUs e timbres do drumpad. O nome exibido é o
+do preset; o da música fica na lista. Se houver alterações não salvas, o app
+pergunta Salvar / Descartar / Cancelar. Entrada sem `presetId` carrega `main` e
+avisa; no primeiro save o app cria um preset, grava o id na entrada e passa a
+sobrescrever esse preset. Preset ausente ou corrompido mantém o atual e avisa.
+O comparador de alterações ignora o volume master e a quantidade de efeitos.
+A troca para as notas e os WAV antes de aplicar o preset, com um fade curto e sem
+retomar notas.
+
 ## Build e testes
 
 Requisitos: `clang++` com C++20 e `json-c` (`brew install json-c`).

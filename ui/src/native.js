@@ -59,6 +59,8 @@ const FALLBACK = {
   midi: 'mock',
   timbre: 'nenhum timbre',
   preset: 'StagEasy Live',
+  presetId: 'main',
+  masterVolume: 0.8,
   peak: 0,
   recording: false,
   recorded: 0,
@@ -73,6 +75,7 @@ const FALLBACK = {
   drumVolume: 1,
   continuousVolume: 1,
   lowCut: 0,
+  dirty: false,
 }
 
 let currentStatus = FALLBACK

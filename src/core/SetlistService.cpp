@@ -21,6 +21,12 @@ std::size_t sceneCount(const SetlistEntry& entry) {
   return entry.scene.empty() ? 0 : 1;
 }
 
+std::string presetIdFor(const SetlistEntry& entry) {
+  return entry.presetId.empty() ? kDefaultPresetId : entry.presetId;
+}
+
+bool entryNeedsPresetId(const SetlistEntry& entry) { return entry.presetId.empty(); }
+
 bool appendSong(Setlist& list, SetlistEntry song, std::string& error) {
   if (list.entries.size() >= static_cast<std::size_t>(kMaxSongsPerSetlist)) {
     error = "a setlist já tem " + std::to_string(kMaxSongsPerSetlist) + " músicas";

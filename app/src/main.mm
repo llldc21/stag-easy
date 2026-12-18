@@ -81,6 +81,7 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
         : @"nenhum dispositivo",
     @"timbre" : [NSString stringWithUTF8String:status.timbre.c_str()],
     @"preset" : [NSString stringWithUTF8String:status.preset.c_str()],
+    @"presetId" : [NSString stringWithUTF8String:status.presetId.c_str()],
     @"engine" : [NSString stringWithUTF8String:status.engine.c_str()],
     @"xruns" : @(status.xruns),
     @"peak" : @(status.peak),
@@ -96,7 +97,9 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
     @"auRevision" : @(status.auRevision),
     @"drumVolume" : @(status.drumVolume),
     @"continuousVolume" : @(status.continuousVolume),
+    @"masterVolume" : @(status.masterVolume),
     @"lowCut" : @(status.lowCut),
+    @"dirty" : @(status.dirty),
   };
 }
 
@@ -129,6 +132,7 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
     @"index" : @(snapshot.index),
     @"revision" : @(snapshot.revision),
     @"readOnly" : @(snapshot.readOnly),
+    @"message" : [NSString stringWithUTF8String:snapshot.message.c_str()],
     @"id" : [NSString stringWithUTF8String:snapshot.setlist.id.c_str()],
     @"name" : [NSString stringWithUTF8String:snapshot.setlist.name.c_str()],
     @"entries" : entries,
@@ -142,6 +146,7 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
 
 @interface AppDelegate ()
 - (void)pickPluginAction;
+- (void)runSetlistMove:(AppCore::SetlistMoveResult (^)(BOOL discardChanges))move;
 @end
 
 @implementation AppDelegate {
@@ -480,10 +485,45 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
     return;
   }
   std::string error;
-  if (!_core.savePreset(error)) {
+  if (!_core.saveActivePreset(error)) {
     [self showError:[NSString stringWithFormat:@"Não consegui salvar: %s", error.c_str()]];
   }
+  [self pushSetlist];
   [self pushStatus];
+}
+
+- (void)runSetlistMove:(AppCore::SetlistMoveResult (^)(BOOL discardChanges))move {
+  AppCore::SetlistMoveResult result = move(NO);
+  if (result.state == AppCore::SetlistMove::NeedsDecision) {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Alterações não salvas";
+    alert.informativeText = @"Salvar o preset atual antes de trocar de música?";
+    [alert addButtonWithTitle:@"Salvar"];
+    [alert addButtonWithTitle:@"Descartar"];
+    [alert addButtonWithTitle:@"Cancelar"];
+    const NSModalResponse answer = [alert runModal];
+    if (answer == NSAlertFirstButtonReturn) {
+      std::string error;
+      if (!_core.saveActivePreset(error)) {
+        [self showError:[NSString stringWithFormat:@"Não consegui salvar: %s",
+                                                   error.c_str()]];
+        return;
+      }
+      [self pushSetlist];
+      [self pushStatus];
+      result = move(YES);
+    } else if (answer == NSAlertSecondButtonReturn) {
+      result = move(YES);
+    } else {
+      return;
+    }
+  }
+  if (result.state == AppCore::SetlistMove::Applied ||
+      result.state == AppCore::SetlistMove::Unchanged ||
+      result.state == AppCore::SetlistMove::Failed) {
+    [self pushSetlist];
+    [self pushStatus];
+  }
 }
 
 - (void)noteOn:(int)note velocity:(int)velocity drum:(BOOL)drum continuous:(BOOL)continuous {
@@ -618,17 +658,18 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
   } else if ([command isEqualToString:@"setlist"]) {
     [self pushSetlist];
   } else if ([command isEqualToString:@"setlistNext"]) {
-    if (_core.setlistNext()) {
-      [self pushSetlist];
-    }
+    [self runSetlistMove:^AppCore::SetlistMoveResult(BOOL discard) {
+      return self->_core.setlistNext(discard);
+    }];
   } else if ([command isEqualToString:@"setlistPrev"]) {
-    if (_core.setlistPrev()) {
-      [self pushSetlist];
-    }
+    [self runSetlistMove:^AppCore::SetlistMoveResult(BOOL discard) {
+      return self->_core.setlistPrev(discard);
+    }];
   } else if ([command isEqualToString:@"setlistGoTo"]) {
-    if (_core.setlistGoTo(static_cast<std::size_t>([body[@"index"] intValue]))) {
-      [self pushSetlist];
-    }
+    const std::size_t index = static_cast<std::size_t>([body[@"index"] intValue]);
+    [self runSetlistMove:^AppCore::SetlistMoveResult(BOOL discard) {
+      return self->_core.setlistGoTo(index, discard);
+    }];
   } else if ([command isEqualToString:@"previewChart"] ||
              [command isEqualToString:@"importChart"]) {
     NSString* requestId = body[@"requestId"] != nil ? body[@"requestId"] : @"";

@@ -1,6 +1,7 @@
 #include "AppCore.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -281,33 +282,13 @@ bool AppCore::loadInitialState(std::string& error) {
   }
 
   master_.setVolume(preset_.masterVolume);
+  masterVolume_.store(preset_.masterVolume, std::memory_order_relaxed);
   master_.setReverbSend(preset_.masterReverb);
   applyPluginStates();
-  auSlots_.clear();
-  {
-    std::vector<stag::PluginState> kept;
-    kept.reserve(preset_.plugins.size());
-    for (const stag::PluginState& plugin : preset_.plugins) {
-      if (plugin.id.rfind("au:", 0) != 0) {
-        kept.push_back(plugin);
-        continue;
-      }
-      if (static_cast<int>(auSlots_.size()) >= kMaxAuSlots) {
-        error = "limite de " + std::to_string(kMaxAuSlots) + " AUs";
-        continue;
-      }
-      auto host = std::make_unique<stag::AuHost>();
-      std::string auError;
-      if (!host->prepare(audio_.sampleRate(), 1024, auError) ||
-          !host->load(plugin.id, plugin.state, auError)) {
-        error = auError; // a missing plugin is reported, but the app still runs
-        continue;
-      }
-      host->setBypassed(!plugin.enabled);
-      auSlots_.push_back(std::move(host));
-      kept.push_back(plugin);
-    }
-    preset_.plugins = std::move(kept);
+  std::string auError;
+  reloadAuSlotsLocked(auError);
+  if (!auError.empty()) {
+    error = auError; // a missing plugin is reported, but the app still runs
   }
   auRevision_ = 1;
   refreshStatusStrings();
@@ -316,6 +297,7 @@ bool AppCore::loadInitialState(std::string& error) {
     std::string saveError;
     savePreset(saveError);
   }
+  savedPreset_ = preset_;
   return true;
 }
 
@@ -443,35 +425,78 @@ AppCore::SetlistSnapshot AppCore::setlistSnapshot() const {
   snapshot.index = setlistService_.index();
   snapshot.revision = setlistRevision_;
   snapshot.readOnly = setlistReadOnly_;
+  snapshot.message = setlistMessage_;
   snapshot.setlist = setlistService_.list();
   return snapshot;
 }
 
-bool AppCore::setlistNext() {
+bool AppCore::presetDirty() const {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
-  if (!setlistService_.next()) {
-    return false;
-  }
-  ++setlistRevision_;
-  return true;
+  return stag::presetNeedsSave(savedPreset_, preset_);
 }
 
-bool AppCore::setlistPrev() {
+AppCore::SetlistMoveResult AppCore::moveSetlist(std::size_t target, bool discardChanges) {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
-  if (!setlistService_.prev()) {
-    return false;
+  SetlistMoveResult result;
+  const stag::Setlist& list = setlistService_.list();
+  if (target >= list.entries.size()) {
+    result.state = SetlistMove::Failed;
+    result.message = "música inválida";
+    return result;
   }
+  if (target == setlistService_.index()) {
+    result.state = SetlistMove::Unchanged;
+    return result;
+  }
+  if (!discardChanges && presetDirty()) {
+    result.state = SetlistMove::NeedsDecision;
+    result.message = "alterações não salvas";
+    return result;
+  }
+  const stag::SetlistEntry& entry = list.entries[target];
+  const std::string id = stag::presetIdFor(entry);
+  std::string error;
+  if (!switchPreset(id, error)) {
+    result.state = SetlistMove::Failed;
+    result.message = error;
+    setlistMessage_ = error;
+    return result;
+  }
+  setlistService_.goTo(target);
   ++setlistRevision_;
-  return true;
+  setlistMessage_.clear();
+  result.state = SetlistMove::Applied;
+  if (!error.empty()) {
+    result.message = error;
+    setlistMessage_ = error;
+  } else if (stag::entryNeedsPresetId(entry)) {
+    result.message = "entrada sem preset; usando main";
+    setlistMessage_ = result.message;
+  }
+  return result;
 }
 
-bool AppCore::setlistGoTo(std::size_t index) {
+AppCore::SetlistMoveResult AppCore::setlistNext(bool discardChanges) {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
-  if (!setlistService_.goTo(index)) {
-    return false;
+  const std::size_t count = setlistService_.list().entries.size();
+  if (count == 0) {
+    return SetlistMoveResult{SetlistMove::Unchanged, {}};
   }
-  ++setlistRevision_;
-  return true;
+  return moveSetlist((setlistService_.index() + 1) % count, discardChanges);
+}
+
+AppCore::SetlistMoveResult AppCore::setlistPrev(bool discardChanges) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  const std::size_t count = setlistService_.list().entries.size();
+  if (count == 0) {
+    return SetlistMoveResult{SetlistMove::Unchanged, {}};
+  }
+  return moveSetlist((setlistService_.index() + count - 1) % count, discardChanges);
+}
+
+AppCore::SetlistMoveResult AppCore::setlistGoTo(std::size_t index, bool discardChanges) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  return moveSetlist(index, discardChanges);
 }
 
 void AppCore::createDefaultPreset() {
@@ -514,6 +539,7 @@ void AppCore::refreshStatusStrings() {
     }
   }
   presetName_ = preset_.name;
+  presetId_ = preset_.id;
 }
 
 void AppCore::applyLayerMix(int index) {
@@ -554,6 +580,44 @@ void AppCore::applyAllLayerMix() {
   for (int i = 0; i < layerCount_; ++i) {
     applyLayerMix(i);
   }
+}
+
+bool AppCore::reloadAuSlotsLocked(std::string& error) {
+  for (auto& host : auSlots_) {
+    host->unload();
+  }
+  auSlots_.clear();
+  std::vector<stag::PluginState> kept;
+  kept.reserve(preset_.plugins.size());
+  std::vector<stag::PluginState> failed;
+  for (const stag::PluginState& plugin : preset_.plugins) {
+    if (plugin.id.rfind("au:", 0) != 0) {
+      kept.push_back(plugin);
+      continue;
+    }
+    if (static_cast<int>(auSlots_.size()) >= kMaxAuSlots) {
+      error = "limite de " + std::to_string(kMaxAuSlots) + " AUs";
+      failed.push_back(plugin);
+      continue;
+    }
+    auto host = std::make_unique<stag::AuHost>();
+    std::string auError;
+    if (!host->prepare(audio_.sampleRate(), 1024, auError) ||
+        !host->load(plugin.id, plugin.state, auError)) {
+      error = auError.empty() ? "AU indisponível: " + plugin.id : auError;
+      failed.push_back(plugin); // keep it so a save does not erase the entry
+      continue;
+    }
+    host->setBypassed(!plugin.enabled);
+    auSlots_.push_back(std::move(host));
+    kept.push_back(plugin);
+  }
+  // Missing AUs go last: the loaded hosts still pair with the first AU entries.
+  for (stag::PluginState& plugin : failed) {
+    kept.push_back(std::move(plugin));
+  }
+  preset_.plugins = std::move(kept);
+  return error.empty();
 }
 
 void AppCore::applyPluginStates() {
@@ -1124,6 +1188,191 @@ bool AppCore::loadContinuousTimbre(const std::string& path, std::string& error) 
   return ok;
 }
 
+void AppCore::releaseAllRuntimeLocked() {
+  synth_.allNotesOff();
+  for (int i = 0; i < layerCount_; ++i) {
+    layers_[i].wav.allNotesOff();
+    if (layers_[i].soundfontId >= 0) {
+      releaseSoundfont(layers_[i].soundfontId);
+      layers_[i].soundfontId = -1;
+    }
+  }
+  for (const auto& entry : padWavPlayers_) {
+    if (entry.second) {
+      entry.second->allNotesOff();
+    }
+  }
+  continuousWav_.allNotesOff();
+  if (continuousSoundfontId_ >= 0) {
+    releaseSoundfont(continuousSoundfontId_);
+    continuousSoundfontId_ = -1;
+  }
+
+  // Drop queued notes so nothing resumes after the switch.
+  stag::MidiEvent event;
+  while (midiQueue_.pop(event)) {
+  }
+  UiCommand command;
+  while (uiQueue_.pop(command)) {
+  }
+  LayerCommand layerCommand;
+  while (layerQueue_.pop(layerCommand)) {
+  }
+  for (auto& held : layerHeld_) {
+    held.fill(false);
+  }
+  for (auto& sounding : layerSounding_) {
+    sounding.fill(false);
+  }
+  sustainDown_ = false;
+  activeContinuousNote_ = -1;
+  pendingMasterVolume_.store(-1.0f);
+  pendingLowCut_.store(-1.0f);
+  appliedDrumVolume_ = -1.0f;
+  appliedContinuousVolume_ = -1.0f;
+
+  for (PadRuntime& pad : drumPads_) {
+    releasePadResources(pad);
+  }
+  drumPads_ = {};
+  padWavPlayers_.clear();
+  padWavRefs_.clear();
+
+  for (int i = 0; i < layerCount_; ++i) {
+    layers_[i] = LayerRuntime{};
+  }
+  layerCount_ = 0;
+  for (auto& host : auSlots_) {
+    host->unload();
+  }
+  auSlots_.clear();
+  soundfonts_.clear();
+  soundfontRefs_.clear();
+  continuousWav_ = WavPlayer{};
+  continuousWavLoaded_ = false;
+  continuousTimbreLoaded_ = false;
+}
+
+bool AppCore::applyPresetLocked(const stag::Preset& preset, bool readOnly,
+                                std::string& error) {
+  releaseAllRuntimeLocked();
+  preset_ = preset;
+  if (preset_.id.empty()) {
+    preset_.id = stag::kDefaultPresetId;
+  }
+  presetReadOnly_ = readOnly;
+
+  layerCount_ =
+      static_cast<int>(std::min<std::size_t>(preset_.layers.size(), stag::kMaxLayers));
+  preset_.layers.resize(static_cast<std::size_t>(layerCount_));
+  for (int i = 0; i < layerCount_; ++i) {
+    auto& layer = layers_[i];
+    layer.data = preset_.layers[i];
+    layer.channel = i;
+    if (!layer.data.samplePath.empty()) {
+      std::string loadError;
+      if (!loadLayerTimbre(i, layer.data.samplePath, loadError) && error.empty()) {
+        error = loadError; // a missing timbre is reported, the preset still applies
+      }
+    } else {
+      applyLayerMix(i);
+    }
+  }
+
+  std::string padError;
+  loadPresetPadTimbres(padError);
+  if (!padError.empty() && error.empty()) {
+    error = padError;
+  }
+
+  // The continuous pad is a settings timbre, not part of the preset: keep it.
+  if (!settings_.continuousTimbrePath.empty()) {
+    std::string continuousError;
+    if (!loadContinuousTimbreLocked(settings_.continuousTimbrePath, continuousError) &&
+        error.empty()) {
+      error = continuousError;
+    }
+  }
+
+  master_.setVolume(preset_.masterVolume);
+  masterVolume_.store(preset_.masterVolume, std::memory_order_relaxed);
+  master_.setReverbSend(preset_.masterReverb);
+  applyPluginStates();
+  std::string auError;
+  reloadAuSlotsLocked(auError);
+  if (!auError.empty() && error.empty()) {
+    error = auError;
+  }
+
+  layersRevision_.fetch_add(1);
+  ++auRevision_;
+  refreshStatusStrings();
+  applyPadVolume(true);
+  applyPadVolume(false);
+  savedPreset_ = preset_;
+  return true;
+}
+
+bool AppCore::switchPreset(const std::string& id, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  stag::PresetRepository repository(presets_);
+  const stag::PresetLoadResult loaded = repository.load(id);
+  if (loaded.status != stag::LoadStatus::Ok &&
+      loaded.status != stag::LoadStatus::ReadOnly) {
+    error = loaded.message.empty() ? "preset não encontrado: " + id : loaded.message;
+    return false;
+  }
+
+  const bool running = started_;
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  const stag::Preset previousPreset = preset_;
+  const bool previousReadOnly = presetReadOnly_;
+  const stag::Preset previousSaved = savedPreset_;
+
+  if (recording()) {
+    uiRecordStop(); // the audio thread finishes the take
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (recording() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (recording()) {
+      error = "não consegui parar a gravação";
+      return false;
+    }
+  }
+  fadeTarget_.store(0.0f, std::memory_order_relaxed);
+  if (running) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ready_.store(false, std::memory_order_release);
+    audio_.close();
+  }
+
+  std::string applyError;
+  stag::Preset applied = loaded.preset;
+  applied.id = id; // the file we loaded decides where the next save goes
+  applyPresetLocked(applied, loaded.status == stag::LoadStatus::ReadOnly, applyError);
+
+  if (running && !reopenAudioLocked(oldBuffer, oldRate, error)) {
+    // The setlist index did not move, so put the previous preset back.
+    std::string restoreError;
+    applyPresetLocked(previousPreset, previousReadOnly, restoreError);
+    savedPreset_ = previousSaved;
+    std::string reopenError;
+    reopenAudioLocked(oldBuffer, oldRate, reopenError);
+    fadeTarget_.store(1.0f, std::memory_order_relaxed);
+    return false;
+  }
+  if (!running) {
+    fadeGain_ = 1.0f;
+  }
+  fadeTarget_.store(1.0f, std::memory_order_relaxed);
+  if (!applyError.empty() && error.empty()) {
+    error = applyError; // a missing timbre or AU is a warning, not a failed switch
+  }
+  return true;
+}
+
 void AppCore::reloadTimbresAfterPrepare() {
   // prepare() recreates the synth: old ids are dead. Drop them without
   // unloading, keep the WAV players, then restore every timbre.
@@ -1271,7 +1520,13 @@ bool AppCore::removeLayer(int index, std::string& error) {
 
 bool AppCore::savePreset(std::string& error) {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
-  preset_.id = "main";
+  if (preset_.id.empty()) {
+    preset_.id = "main";
+  }
+  if (!stag::PresetRepository::validId(preset_.id)) {
+    error = "id de preset inválido";
+    return false;
+  }
   const std::vector<std::size_t> auIndices = auPluginIndices();
   for (std::size_t i = 0; i < auSlots_.size() && i < auIndices.size(); ++i) {
     stag::PluginState& plugin = preset_.plugins[auIndices[i]];
@@ -1283,7 +1538,72 @@ bool AppCore::savePreset(std::string& error) {
     preset_.layers.resize(static_cast<std::size_t>(layerCount_));
   }
   stag::PresetRepository repository(presets_);
-  return repository.save(preset_, error);
+  if (!repository.save(preset_, error)) {
+    return false;
+  }
+  savedPreset_ = preset_;
+  return true;
+}
+
+std::string AppCore::newPresetId(const std::string& name) const {
+  std::string base;
+  for (const unsigned char c : name) {
+    if (std::isalnum(c) != 0) {
+      base.push_back(static_cast<char>(std::tolower(c)));
+    } else if (!base.empty() && base.back() != '-') {
+      base.push_back('-');
+    }
+  }
+  while (!base.empty() && base.back() == '-') {
+    base.pop_back();
+  }
+  if (base.empty()) {
+    base = "song";
+  }
+  stag::PresetRepository repository(presets_);
+  const std::vector<std::string> ids = repository.listIds();
+  std::string candidate = base;
+  for (int suffix = 2;; ++suffix) {
+    std::error_code ec;
+    const bool listed = std::find(ids.begin(), ids.end(), candidate) != ids.end();
+    if (!listed && !std::filesystem::exists(repository.pathFor(candidate), ec)) {
+      return candidate;
+    }
+    candidate = base + "-" + std::to_string(suffix);
+  }
+}
+
+bool AppCore::saveActivePreset(std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  const stag::SetlistEntry* entry = setlistService_.current();
+  if (entry == nullptr || !stag::entryNeedsPresetId(*entry)) {
+    return savePreset(error);
+  }
+  if (presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  const std::size_t index = setlistService_.index();
+  const std::string id = newPresetId(entry->name);
+  preset_.id = id;
+  if (!savePreset(error)) {
+    return false; // creates the preset once
+  }
+  stag::Setlist updated = setlistService_.list();
+  updated.entries[index].presetId = id;
+  stag::SetlistRepository repository(setlists_);
+  if (!repository.save(updated, error)) {
+    return false; // the preset exists; the entry keeps its empty id
+  }
+  std::string loadError;
+  if (!setlistService_.load(updated, loadError)) {
+    error = loadError;
+    return false;
+  }
+  setlistService_.goTo(index);
+  ++setlistRevision_;
+  setlistMessage_.clear();
+  return true;
 }
 
 bool AppCore::saveSettings() {
@@ -1531,7 +1851,9 @@ void AppCore::uiRecordStop() {
 }
 
 void AppCore::uiMasterVolume(float normalized) {
-  pendingMasterVolume_.store(std::clamp(normalized, 0.0f, 1.0f));
+  const float value = std::clamp(normalized, 0.0f, 1.0f);
+  masterVolume_.store(value, std::memory_order_relaxed);
+  pendingMasterVolume_.store(value);
 }
 
 void AppCore::uiPadVolume(bool drum, float normalized) {
@@ -1635,6 +1957,20 @@ void AppCore::render(float* outL, float* outR, int numSamples) {
         lowCutY1_[c] = y;
         channels[c][i] = y;
       }
+    }
+  }
+  const float target = fadeTarget_.load(std::memory_order_relaxed);
+  const double rate = audio_.sampleRate() > 0.0 ? audio_.sampleRate() : 48000.0;
+  const float step = 1.0f / static_cast<float>(0.005 * rate);
+  if (fadeGain_ != target || target < 1.0f) {
+    for (int i = 0; i < numSamples; ++i) {
+      if (fadeGain_ < target) {
+        fadeGain_ = std::min(target, fadeGain_ + step);
+      } else if (fadeGain_ > target) {
+        fadeGain_ = std::max(target, fadeGain_ - step);
+      }
+      outL[i] *= fadeGain_;
+      outR[i] *= fadeGain_;
     }
   }
   const float blockPeak = std::max(peakOf(outL, numSamples), peakOf(outR, numSamples));
@@ -1965,6 +2301,7 @@ AppCore::Status AppCore::status() const {
   status.recorded = liveRecorded_.load(std::memory_order_relaxed);
   status.drumVolume = drumVolume_.load(std::memory_order_relaxed);
   status.continuousVolume = continuousVolume_.load(std::memory_order_relaxed);
+  status.masterVolume = masterVolume_.load(std::memory_order_relaxed);
   status.layersRevision = layersRevision_.load(std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> lock(recordMutex_);
@@ -1974,6 +2311,7 @@ AppCore::Status AppCore::status() const {
   // layer snapshot for that tick instead of blocking the UI thread.
   std::unique_lock<std::recursive_mutex> control(controlMutex_, std::try_to_lock);
   if (control.owns_lock()) {
+    status.dirty = stag::presetNeedsSave(savedPreset_, preset_);
     status.plugins = preset_.plugins;
     for (int i = 0; i < layerCount_ && i < static_cast<int>(preset_.layers.size()); ++i) {
       const stag::LayerData& layer = preset_.layers[static_cast<std::size_t>(i)];
@@ -2025,6 +2363,7 @@ AppCore::Status AppCore::status() const {
     std::lock_guard<std::mutex> lock(statusMutex_);
     status.timbre = timbreName_;
     status.preset = presetName_;
+    status.presetId = presetId_;
     status.continuousTimbre = continuousTimbreName_;
     status.lowCut = pendingLowCut_.load() >= 0.0f ? pendingLowCut_.load() : lowCut_;
   }
@@ -2058,6 +2397,29 @@ int AppCore::runSelfTest() {
   std::filesystem::create_directories(temp, ec);
   constexpr int kFrames = 48000;
   constexpr int kBlock = 512;
+
+  // Renders the whole core and returns the output RMS.
+  auto renderEnergy = [](AppCore& target, int blocks = 8) {
+    constexpr int kSize = 256;
+    std::array<float, kSize> left{};
+    std::array<float, kSize> right{};
+    double sum = 0.0;
+    int count = 0;
+    for (int b = 0; b < blocks; ++b) {
+      left.fill(0.0f);
+      right.fill(0.0f);
+      target.render(left.data(), right.data(), kSize);
+      for (float value : left) {
+        sum += static_cast<double>(value) * value;
+        ++count;
+      }
+      for (float value : right) {
+        sum += static_cast<double>(value) * value;
+        ++count;
+      }
+    }
+    return count > 0 ? std::sqrt(sum / count) : 0.0;
+  };
 
   // 1. SF2 through FluidSynth.
   std::filesystem::path soundfont;
@@ -2301,29 +2663,6 @@ int AppCore::runSelfTest() {
         right.fill(0.0f);
         player.render(left.data(), right.data(), kBlock);
         for (float value : left) {
-          sum += static_cast<double>(value) * value;
-          ++count;
-        }
-      }
-      return count > 0 ? std::sqrt(sum / count) : 0.0;
-    };
-
-    // Renders the whole core, the real pad path, and returns the output RMS.
-    auto renderEnergy = [](AppCore& target, int blocks = 8) {
-      constexpr int kBlock = 256;
-      std::array<float, kBlock> left{};
-      std::array<float, kBlock> right{};
-      double sum = 0.0;
-      int count = 0;
-      for (int b = 0; b < blocks; ++b) {
-        left.fill(0.0f);
-        right.fill(0.0f);
-        target.render(left.data(), right.data(), kBlock);
-        for (float value : left) {
-          sum += static_cast<double>(value) * value;
-          ++count;
-        }
-        for (float value : right) {
           sum += static_cast<double>(value) * value;
           ++count;
         }
@@ -2790,7 +3129,224 @@ int AppCore::runSelfTest() {
     }
   }
 
-  // 7. Timbre isolation: a layer timbre must not select a drum kit, and loading
+  // 7. Preset runtime: whole-preset switch from the setlist, dirty guard and
+  // save target.
+  {
+    AppCore core;
+    std::string error;
+    const char* stage = "prepare";
+    bool ok = core.synth_.prepare(48000.0, error);
+    if (ok) {
+      core.configureSynthChannels();
+      core.presets_ = temp / "runtime-presets";
+      core.setlists_ = temp / "runtime-setlists";
+      std::filesystem::create_directories(core.presets_, ec);
+      std::filesystem::create_directories(core.setlists_, ec);
+      core.preset_.id = "main";
+      core.preset_.name = "Main";
+      ok = core.savePreset(error);
+    }
+
+    const auto wavA = temp / "runtime-a.wav";
+    const auto wavB = temp / "runtime-b.wav";
+    writeSineWav(wavA, 220.0f);
+    writeSineWav(wavB, 330.0f);
+    const auto makeLayer = [](const std::string& id, const std::string& name,
+                              const std::string& path) {
+      stag::LayerData layer;
+      layer.id = id;
+      layer.name = name;
+      layer.samplePath = path;
+      layer.midiChannel = -1;
+      return layer;
+    };
+    const auto jsonCount = [](const std::filesystem::path& dir) {
+      int count = 0;
+      for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() == ".json") {
+          ++count;
+        }
+      }
+      return count;
+    };
+
+    stag::Preset presetA = core.preset_;
+    presetA.id = "song-a";
+    presetA.name = "Song A";
+    presetA.masterVolume = 0.3f;
+    presetA.masterReverb = 0.1f;
+    presetA.layers = {makeLayer("layer-a", "A", wavA.string())};
+    presetA.drumPads = {{36, wavA.string(), {}}, {38, wavA.string(), {}}};
+    presetA.drumPadsSpecified = true;
+    stag::Preset presetB = presetA;
+    presetB.id = "song-b";
+    presetB.name = "Song B";
+    presetB.masterVolume = 0.7f;
+    presetB.masterReverb = 0.4f;
+    presetB.layers.push_back(makeLayer("layer-b", "B", wavB.string()));
+    presetB.drumPads = {{39, wavB.string(), {}},
+                        {42, wavB.string(), {}},
+                        {46, wavB.string(), {}}};
+
+    if (ok) {
+      stag::PresetRepository repository(core.presets_);
+      ok = repository.save(presetA, error) && repository.save(presetB, error);
+    }
+    if (ok) {
+      stag::Setlist list;
+      list.id = "runtime";
+      list.name = "Runtime";
+      stag::SetlistEntry entryA;
+      entryA.presetId = "song-a";
+      entryA.name = "Song A";
+      stag::SetlistEntry entryB;
+      entryB.presetId = "song-b";
+      entryB.name = "Song B";
+      list.entries = {entryA, entryB};
+      ok = core.setlistService_.load(list, error);
+    }
+
+    // next/prev apply the whole preset: layers, master and pad timbres.
+    if (ok) stage = "switch";
+    if (ok) {
+      AppCore::SetlistMoveResult result = core.setlistNext();
+      ok = result.state == AppCore::SetlistMove::Applied && core.preset_.id == "song-b" &&
+           core.layerCount_ == 2 && core.layers_[0].data.id == "layer-a" &&
+           core.layers_[1].data.id == "layer-b" &&
+           std::abs(core.preset_.masterVolume - 0.7f) < 1e-6f &&
+           core.drumPads_[2].path == wavB.string() &&
+           core.drumPads_[4].path == wavB.string();
+      result = core.setlistPrev();
+      ok = ok && result.state == AppCore::SetlistMove::Applied &&
+           core.preset_.id == "song-a" && core.layerCount_ == 1 &&
+           core.drumPads_[0].path == wavA.string() && core.drumPads_[2].path.empty();
+    }
+
+    // The switch leaves no voice playing.
+    if (ok) stage = "voices";
+    if (ok) {
+      core.ready_.store(true);
+      core.routePadNoteOn(true, 36, 100);
+      ok = renderEnergy(core) > 1e-4;
+      core.setlistNext(true);
+      renderEnergy(core, 512); // master tail
+      ok = ok && renderEnergy(core) < 1e-6;
+    }
+
+    // Dirty rule and the decision guard.
+    if (ok) stage = "dirty";
+    if (ok) {
+      core.preset_.masterVolume = 0.123f;
+      ok = !core.presetDirty();
+      core.preset_.plugins.push_back(stag::PluginState{"extra", "Extra", true, {}, ""});
+      ok = ok && !core.presetDirty();
+      core.preset_.layers[0].pan = 0.3f;
+      ok = ok && core.presetDirty();
+      const std::size_t indexBefore = core.setlistService_.index();
+      const AppCore::SetlistMoveResult blocked = core.setlistPrev(false);
+      ok = ok && blocked.state == AppCore::SetlistMove::NeedsDecision &&
+           core.setlistService_.index() == indexBefore;
+      const AppCore::SetlistMoveResult forced = core.setlistPrev(true);
+      ok = ok && forced.state == AppCore::SetlistMove::Applied &&
+           core.preset_.id == "song-a";
+    }
+
+    // Saving goes to the active preset, not to main.
+    if (ok) stage = "save-target";
+    if (ok) {
+      core.preset_.layers[0].pan = 0.9f;
+      ok = core.savePreset(error);
+      stag::PresetRepository repository(core.presets_);
+      const stag::PresetLoadResult reloadedA = repository.load("song-a");
+      const stag::PresetLoadResult reloadedB = repository.load("song-b");
+      ok = ok && reloadedA.status == stag::LoadStatus::Ok &&
+           std::abs(reloadedA.preset.layers[0].pan - 0.9f) < 1e-6f &&
+           reloadedB.status == stag::LoadStatus::Ok &&
+           std::abs(reloadedB.preset.layers[0].pan) < 1e-6f;
+    }
+
+    // Missing or corrupt preset keeps the current one and reports.
+    if (ok) stage = "missing";
+    if (ok) {
+      const auto refused = [&core, &error](const std::string& id) {
+        stag::Setlist updated = core.setlistService_.list();
+        updated.entries[1].presetId = id;
+        core.setlistService_.load(updated, error);
+        core.setlistService_.goTo(0);
+        const std::string idBefore = core.preset_.id;
+        const AppCore::SetlistMoveResult failed = core.setlistNext(true);
+        return failed.state == AppCore::SetlistMove::Failed && !failed.message.empty() &&
+               core.preset_.id == idBefore && core.setlistService_.index() == 0;
+      };
+      {
+        std::ofstream out(core.presets_ / "bad.json");
+        out << "not json";
+      }
+      ok = refused("missing-preset") && refused("bad");
+    }
+
+    // Empty entry loads main, then the first save creates one preset and
+    // writes its id into the entry.
+    if (ok) stage = "empty-entry";
+    if (ok) {
+      stag::Setlist updated = core.setlistService_.list();
+      updated.entries[1].presetId.clear();
+      core.setlistService_.load(updated, error);
+      core.setlistService_.goTo(0);
+      const AppCore::SetlistMoveResult moved = core.setlistNext(true);
+      ok = moved.state == AppCore::SetlistMove::Applied && !moved.message.empty() &&
+           core.preset_.id == "main";
+      const int filesBefore = jsonCount(core.presets_);
+      ok = core.saveActivePreset(error);
+      const std::string newId = core.setlistService_.list().entries[1].presetId;
+      const int filesAfter = jsonCount(core.presets_);
+      ok = ok && !newId.empty() && core.preset_.id == newId &&
+           filesAfter == filesBefore + 1;
+      core.preset_.name = "Changed";
+      ok = core.saveActivePreset(error) && jsonCount(core.presets_) == filesAfter;
+    }
+
+    // A requested recording stop finishes before the queues are drained.
+    if (ok) stage = "recording";
+    if (ok) {
+      const std::size_t indexBefore = core.setlistService_.index();
+      const std::size_t count = core.setlistService_.list().entries.size();
+      core.recording_.store(true);
+      std::thread stopper([&core] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        core.recording_.store(false);
+      });
+      const AppCore::SetlistMoveResult moved =
+          core.setlistGoTo((indexBefore + 1) % count, true);
+      const bool stillRecording = core.recording();
+      stopper.join();
+      ok = moved.state == AppCore::SetlistMove::Applied && !stillRecording;
+    }
+
+    // An AU that cannot load stays in the preset, so a save cannot erase it.
+    if (ok) stage = "au-missing";
+    if (ok) {
+      const std::size_t before = core.preset_.plugins.size();
+      core.preset_.plugins.push_back(
+          stag::PluginState{"au:missing.plugin", "Missing", true, {}, ""});
+      std::string auError;
+      core.reloadAuSlotsLocked(auError);
+      bool kept = false;
+      for (const stag::PluginState& plugin : core.preset_.plugins) {
+        kept = kept || plugin.id == "au:missing.plugin";
+      }
+      ok = !auError.empty() && kept && core.preset_.plugins.size() == before + 1;
+    }
+
+    if (ok) {
+      std::printf("PASS preset runtime\n");
+    } else {
+      std::printf("FAIL preset runtime [%s]: %s\n", stage, error.c_str());
+      ++failures;
+    }
+  }
+
+  // 8. Timbre isolation: a layer timbre must not select a drum kit, and loading
   // a soundfont must not reset the program of another channel.
   if (!soundfont.empty()) {
     std::string error;
