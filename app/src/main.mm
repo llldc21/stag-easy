@@ -81,6 +81,7 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
         : @"nenhum dispositivo",
     @"timbre" : [NSString stringWithUTF8String:status.timbre.c_str()],
     @"preset" : [NSString stringWithUTF8String:status.preset.c_str()],
+    @"presetId" : [NSString stringWithUTF8String:status.presetId.c_str()],
     @"engine" : [NSString stringWithUTF8String:status.engine.c_str()],
     @"xruns" : @(status.xruns),
     @"peak" : @(status.peak),
@@ -96,6 +97,7 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
     @"auRevision" : @(status.auRevision),
     @"drumVolume" : @(status.drumVolume),
     @"continuousVolume" : @(status.continuousVolume),
+    @"masterVolume" : @(status.masterVolume),
     @"lowCut" : @(status.lowCut),
     @"dirty" : @(status.dirty),
   };

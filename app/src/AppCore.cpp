@@ -282,6 +282,7 @@ bool AppCore::loadInitialState(std::string& error) {
   }
 
   master_.setVolume(preset_.masterVolume);
+  masterVolume_.store(preset_.masterVolume, std::memory_order_relaxed);
   master_.setReverbSend(preset_.masterReverb);
   applyPluginStates();
   std::string auError;
@@ -538,6 +539,7 @@ void AppCore::refreshStatusStrings() {
     }
   }
   presetName_ = preset_.name;
+  presetId_ = preset_.id;
 }
 
 void AppCore::applyLayerMix(int index) {
@@ -587,6 +589,7 @@ bool AppCore::reloadAuSlotsLocked(std::string& error) {
   auSlots_.clear();
   std::vector<stag::PluginState> kept;
   kept.reserve(preset_.plugins.size());
+  std::vector<stag::PluginState> failed;
   for (const stag::PluginState& plugin : preset_.plugins) {
     if (plugin.id.rfind("au:", 0) != 0) {
       kept.push_back(plugin);
@@ -594,18 +597,24 @@ bool AppCore::reloadAuSlotsLocked(std::string& error) {
     }
     if (static_cast<int>(auSlots_.size()) >= kMaxAuSlots) {
       error = "limite de " + std::to_string(kMaxAuSlots) + " AUs";
+      failed.push_back(plugin);
       continue;
     }
     auto host = std::make_unique<stag::AuHost>();
     std::string auError;
     if (!host->prepare(audio_.sampleRate(), 1024, auError) ||
         !host->load(plugin.id, plugin.state, auError)) {
-      error = auError;
+      error = auError.empty() ? "AU indisponível: " + plugin.id : auError;
+      failed.push_back(plugin); // keep it so a save does not erase the entry
       continue;
     }
     host->setBypassed(!plugin.enabled);
     auSlots_.push_back(std::move(host));
     kept.push_back(plugin);
+  }
+  // Missing AUs go last: the loaded hosts still pair with the first AU entries.
+  for (stag::PluginState& plugin : failed) {
+    kept.push_back(std::move(plugin));
   }
   preset_.plugins = std::move(kept);
   return error.empty();
@@ -1286,6 +1295,7 @@ bool AppCore::applyPresetLocked(const stag::Preset& preset, bool readOnly,
   }
 
   master_.setVolume(preset_.masterVolume);
+  masterVolume_.store(preset_.masterVolume, std::memory_order_relaxed);
   master_.setReverbSend(preset_.masterReverb);
   applyPluginStates();
   std::string auError;
@@ -1316,8 +1326,20 @@ bool AppCore::switchPreset(const std::string& id, std::string& error) {
   const bool running = started_;
   const double oldRate = audio_.sampleRate();
   const int oldBuffer = bufferSize_;
+  const stag::Preset previousPreset = preset_;
+  const bool previousReadOnly = presetReadOnly_;
+  const stag::Preset previousSaved = savedPreset_;
+
   if (recording()) {
-    uiRecordStop(); // finished by the audio thread during the fade
+    uiRecordStop(); // the audio thread finishes the take
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (recording() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (recording()) {
+      error = "não consegui parar a gravação";
+      return false;
+    }
   }
   fadeTarget_.store(0.0f, std::memory_order_relaxed);
   if (running) {
@@ -1330,17 +1352,25 @@ bool AppCore::switchPreset(const std::string& id, std::string& error) {
   stag::Preset applied = loaded.preset;
   applied.id = id; // the file we loaded decides where the next save goes
   applyPresetLocked(applied, loaded.status == stag::LoadStatus::ReadOnly, applyError);
-  bool ok = true;
-  if (running) {
-    ok = reopenAudioLocked(oldBuffer, oldRate, error);
-  } else {
+
+  if (running && !reopenAudioLocked(oldBuffer, oldRate, error)) {
+    // The setlist index did not move, so put the previous preset back.
+    std::string restoreError;
+    applyPresetLocked(previousPreset, previousReadOnly, restoreError);
+    savedPreset_ = previousSaved;
+    std::string reopenError;
+    reopenAudioLocked(oldBuffer, oldRate, reopenError);
+    fadeTarget_.store(1.0f, std::memory_order_relaxed);
+    return false;
+  }
+  if (!running) {
     fadeGain_ = 1.0f;
   }
   fadeTarget_.store(1.0f, std::memory_order_relaxed);
   if (!applyError.empty() && error.empty()) {
     error = applyError; // a missing timbre or AU is a warning, not a failed switch
   }
-  return ok;
+  return true;
 }
 
 void AppCore::reloadTimbresAfterPrepare() {
@@ -1821,7 +1851,9 @@ void AppCore::uiRecordStop() {
 }
 
 void AppCore::uiMasterVolume(float normalized) {
-  pendingMasterVolume_.store(std::clamp(normalized, 0.0f, 1.0f));
+  const float value = std::clamp(normalized, 0.0f, 1.0f);
+  masterVolume_.store(value, std::memory_order_relaxed);
+  pendingMasterVolume_.store(value);
 }
 
 void AppCore::uiPadVolume(bool drum, float normalized) {
@@ -2269,6 +2301,7 @@ AppCore::Status AppCore::status() const {
   status.recorded = liveRecorded_.load(std::memory_order_relaxed);
   status.drumVolume = drumVolume_.load(std::memory_order_relaxed);
   status.continuousVolume = continuousVolume_.load(std::memory_order_relaxed);
+  status.masterVolume = masterVolume_.load(std::memory_order_relaxed);
   status.layersRevision = layersRevision_.load(std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> lock(recordMutex_);
@@ -2330,6 +2363,7 @@ AppCore::Status AppCore::status() const {
     std::lock_guard<std::mutex> lock(statusMutex_);
     status.timbre = timbreName_;
     status.preset = presetName_;
+    status.presetId = presetId_;
     status.continuousTimbre = continuousTimbreName_;
     status.lowCut = pendingLowCut_.load() >= 0.0f ? pendingLowCut_.load() : lowCut_;
   }
@@ -3270,6 +3304,38 @@ int AppCore::runSelfTest() {
            filesAfter == filesBefore + 1;
       core.preset_.name = "Changed";
       ok = core.saveActivePreset(error) && jsonCount(core.presets_) == filesAfter;
+    }
+
+    // A requested recording stop finishes before the queues are drained.
+    if (ok) stage = "recording";
+    if (ok) {
+      const std::size_t indexBefore = core.setlistService_.index();
+      const std::size_t count = core.setlistService_.list().entries.size();
+      core.recording_.store(true);
+      std::thread stopper([&core] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        core.recording_.store(false);
+      });
+      const AppCore::SetlistMoveResult moved =
+          core.setlistGoTo((indexBefore + 1) % count, true);
+      const bool stillRecording = core.recording();
+      stopper.join();
+      ok = moved.state == AppCore::SetlistMove::Applied && !stillRecording;
+    }
+
+    // An AU that cannot load stays in the preset, so a save cannot erase it.
+    if (ok) stage = "au-missing";
+    if (ok) {
+      const std::size_t before = core.preset_.plugins.size();
+      core.preset_.plugins.push_back(
+          stag::PluginState{"au:missing.plugin", "Missing", true, {}, ""});
+      std::string auError;
+      core.reloadAuSlotsLocked(auError);
+      bool kept = false;
+      for (const stag::PluginState& plugin : core.preset_.plugins) {
+        kept = kept || plugin.id == "au:missing.plugin";
+      }
+      ok = !auError.empty() && kept && core.preset_.plugins.size() == before + 1;
     }
 
     if (ok) {

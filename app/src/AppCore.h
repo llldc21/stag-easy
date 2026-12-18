@@ -99,6 +99,7 @@ public:
     std::string midiNames;
     std::string timbre;
     std::string preset;
+    std::string presetId;
     std::string engine;
     std::uint64_t xruns = 0;
     float peak = 0.0f;
@@ -114,6 +115,7 @@ public:
     std::uint64_t auRevision = 0;
     float drumVolume = 1.0f;
     float continuousVolume = 1.0f;
+    float masterVolume = 0.8f;
     float lowCut = 0.0f;
     bool dirty = false;
   };
@@ -381,6 +383,7 @@ private:
   bool started_ = false;
   std::atomic<bool> ready_{false};
   std::atomic<float> pendingMasterVolume_{-1.0f};
+  std::atomic<float> masterVolume_{0.8f};
   std::atomic<float> pendingLowCut_{-1.0f};
   std::atomic<float> drumVolume_{1.0f};
   std::atomic<float> continuousVolume_{1.0f};
@@ -421,5 +424,6 @@ private:
   mutable std::recursive_mutex controlMutex_;
   std::string timbreName_;
   std::string presetName_;
+  std::string presetId_;
   std::string continuousTimbreName_;
 };

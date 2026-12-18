@@ -153,7 +153,9 @@ function TopBar({ active, onPrev, onNext, onImport, snapshot }) {
           </div>
           <div className="truncate font-mono text-[9px] text-white/35">
             {current.name} · {preset.bank} · {current.key} · {preset.bpm} BPM
-            {snapshot?.message ? ` · ${snapshot.message}` : ''}
+            <span aria-live="polite">
+              {snapshot?.message ? ` · ${snapshot.message}` : ''}
+            </span>
           </div>
         </div>
         <button
@@ -896,6 +898,12 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
   useEffect(() => {
     if (live.dirty) setSaved(false)
   }, [live.dirty])
+  // A preset switch replaces the engine state: resync the local controls.
+  useEffect(() => {
+    setMaster(Math.round((live.masterVolume ?? 0.8) * 100))
+    setLowCut(Math.round((live.lowCut ?? 0) * 100))
+    setSaved(false)
+  }, [live.presetId])
   if (!layer) return null
   const db = master > 0 ? (20 * Math.log10(master / 100)).toFixed(1) : '-∞'
 
@@ -1216,7 +1224,7 @@ export default function Rack() {
   const selected = layers.find((l) => l.id === selectedId)
   const detailLayer = layers.find((l) => l.id === detailId)
   const revision = useRef(-1)
-  const pluginsSynced = useRef(false)
+  const pluginsPreset = useRef(null)
   const auRevision = useRef(-1)
 
   // The engine is the source of truth for the layer list. Re-sync only when
@@ -1231,13 +1239,15 @@ export default function Rack() {
     setSelectedId((current) => (mapped.some((l) => l.id === current) ? current : mapped[0].id))
   }, [live.layers, live.layersRevision])
 
-  // The preset is the source of truth on start; later changes come from the UI
-  // and are pushed down, so sync only once.
+  // The preset is the source of truth. Resync when the active preset changes,
+  // so an effect edit cannot overwrite the new preset's plugin list.
   useEffect(() => {
-    if (pluginsSynced.current || !Array.isArray(live.plugins) || live.plugins.length === 0) return
-    pluginsSynced.current = true
+    if (!Array.isArray(live.plugins)) return
+    const key = live.presetId ?? live.preset ?? ''
+    if (pluginsPreset.current === key) return
+    pluginsPreset.current = key
     setPlugins(pluginsFromNative(live.plugins))
-  }, [live.plugins])
+  }, [live.plugins, live.presetId, live.preset])
 
   // The AU list is owned by the engine: it changes on add, remove, reorder and
   // bypass, and every change bumps the revision.

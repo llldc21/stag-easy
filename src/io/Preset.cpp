@@ -417,9 +417,25 @@ bool pluginEqual(const PluginState& a, const PluginState& b) {
 
 bool pluginListEqualIgnoringCount(const std::vector<PluginState>& a,
                                  const std::vector<PluginState>& b) {
-  const std::size_t common = std::min(a.size(), b.size());
-  for (std::size_t i = 0; i < common; ++i) {
-    if (!pluginEqual(a[i], b[i])) {
+  // Compare by id, not by position: reordering or removing an effect is not a
+  // content change under the owner's rule.
+  const auto samePlugin = [](const std::vector<PluginState>& list,
+                             const PluginState& plugin) {
+    return std::any_of(list.begin(), list.end(), [&plugin](const PluginState& other) {
+      return other.id == plugin.id && pluginEqual(other, plugin);
+    });
+  };
+  const auto hasId = [](const std::vector<PluginState>& list, const std::string& id) {
+    return std::any_of(list.begin(), list.end(),
+                       [&id](const PluginState& plugin) { return plugin.id == id; });
+  };
+  for (const PluginState& plugin : a) {
+    if (hasId(b, plugin.id) && !samePlugin(b, plugin)) {
+      return false;
+    }
+  }
+  for (const PluginState& plugin : b) {
+    if (hasId(a, plugin.id) && !samePlugin(a, plugin)) {
       return false;
     }
   }

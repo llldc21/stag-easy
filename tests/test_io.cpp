@@ -480,6 +480,13 @@ void testPresetRuntimeHelpers() {
   CHECK(!presetNeedsSave(saved, current)); // volume does not count
   current.plugins.push_back(PluginState{"extra", "Extra", true, {}, ""});
   CHECK(!presetNeedsSave(saved, current)); // effect count does not count
+  current = saved;
+  std::swap(current.plugins[0], current.plugins[2]);
+  CHECK(!presetNeedsSave(saved, current)); // order does not count
+  current = saved;
+  current.plugins.erase(current.plugins.begin() + 1);
+  CHECK(!presetNeedsSave(saved, current)); // removing from the middle does not count
+  current = saved;
   current.plugins[0].params[0] = 0.1f;
   CHECK(presetNeedsSave(saved, current)); // an effect parameter does
   current = saved;
