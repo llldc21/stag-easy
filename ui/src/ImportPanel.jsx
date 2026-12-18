@@ -71,7 +71,7 @@ export default function ImportPanel({ open, onClose }) {
         aria-modal="true"
         aria-labelledby="import-title"
         onClick={(event) => event.stopPropagation()}
-        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0d1014] shadow-[0_24px_80px_rgba(0,0,0,.7)]"
+        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-surface shadow-[0_24px_80px_rgba(0,0,0,.7)]"
       >
         <header className="flex items-center gap-3 border-b border-white/8 px-5 py-3">
           <div className="min-w-0 flex-1">
@@ -94,7 +94,7 @@ export default function ImportPanel({ open, onClose }) {
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {!nativeAvailable && (
-            <p className="mb-3 rounded-md border border-amber-300/25 bg-amber-300/10 px-3 py-2 text-[11px] text-amber-100/80">
+            <p className="mb-3 rounded-md border border-spot/25 bg-spot/10 px-3 py-2 text-[11px] text-spot/80">
               A importação roda no app StagEasy. No navegador a prévia fica desligada.
             </p>
           )}
@@ -122,12 +122,12 @@ export default function ImportPanel({ open, onClose }) {
               rows={10}
               spellCheck={false}
               placeholder={'Seja exaltado\nF(CAPO 1 CASA) - E\n\nVerso 1\nA - E'}
-              className="w-full resize-y rounded-md border border-white/10 bg-[#12151a] px-3 py-2 font-mono text-[11px] leading-relaxed text-white/80 outline-none focus:border-[#f5b544]/50"
+              className="w-full resize-y rounded-md border border-white/10 bg-surface px-3 py-2 font-mono text-[11px] leading-relaxed text-white/80 outline-none focus:border-spot/50"
             />
           </label>
 
           {error && (
-            <p role="alert" className="mt-3 rounded-md border border-red-400/25 bg-red-400/10 px-3 py-2 text-[11px] text-red-100/85">
+            <p role="alert" className="mt-3 rounded-md border border-coral/25 bg-coral/10 px-3 py-2 text-[11px] text-coral/85">
               {error.line > 0 ? `Linha ${error.line}: ` : ''}
               {error.message}
             </p>
@@ -153,7 +153,7 @@ export default function ImportPanel({ open, onClose }) {
           )}
 
           {imported && (
-            <p className="mt-3 rounded-md border border-emerald-300/25 bg-emerald-300/10 px-3 py-2 text-[11px] text-emerald-100/85">
+            <p className="mt-3 rounded-md border border-signal/25 bg-signal/10 px-3 py-2 text-[11px] text-signal/85">
               {imported.name} importada com {imported.scenes} cenas.
             </p>
           )}
@@ -176,7 +176,7 @@ export default function ImportPanel({ open, onClose }) {
               type="button"
               onClick={() => send('import')}
               disabled={!canImport}
-              className="rounded-md bg-[#f5b544] px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60 disabled:cursor-not-allowed disabled:opacity-30"
+              className="rounded-md bg-spot px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60 disabled:cursor-not-allowed disabled:opacity-30"
             >
               Importar
             </button>

@@ -1,8 +1,15 @@
+<p align="center"><img src="assets/brand/stageasy-icon.svg" width="96" height="96" alt="StagEasy"></p>
+
 # StagEasy V1: núcleo
 
 Implementação do núcleo portátil do artefato aprovado
 `Shared/refinamentos/2026-12-13-stag-easy-v1-final.md`.
 Plano em [`PLAN.md`](PLAN.md).
+
+## Marca
+
+Logo, paleta, tipografia e regras de uso em [`docs/BRAND.md`](docs/BRAND.md).
+Versões do símbolo em [`assets/brand/`](assets/brand/).
 
 ## O que está implementado
 

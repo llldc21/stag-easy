@@ -82,7 +82,7 @@ export function Knob({
   min = 0,
   max = 100,
   size = 44,
-  color = '#f5b544',
+  color = 'var(--color-spot)',
   unit = '%',
   showValue = true,
 }) {
@@ -108,7 +108,7 @@ export function Knob({
         aria-valuenow={value}
         aria-valuetext={`${value}${unit}`}
         onKeyDown={sliderKeyDown(value, onChange, min, max)}
-        className="cursor-ns-resize rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b0d10]"
+        className="cursor-ns-resize rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
         style={{ width: size, height: size }}
         {...drag}
       >
@@ -118,7 +118,7 @@ export function Knob({
             cy="20"
             r={R}
             fill="none"
-            stroke="#242a33"
+            stroke="var(--color-line-strong)"
             strokeWidth="3"
             strokeLinecap="round"
             strokeDasharray={`${SPAN * C} ${C}`}
@@ -135,7 +135,7 @@ export function Knob({
             strokeDasharray={`${pct * SPAN * C} ${C}`}
             transform="rotate(135 20 20)"
           />
-          <circle cx="20" cy="20" r="13" fill="#12151a" />
+          <circle cx="20" cy="20" r="13" fill="var(--color-surface)" />
           <line
             x1={line.x1}
             y1={line.y1}
@@ -161,7 +161,7 @@ export function Knob({
 export function Fader({
   value,
   onChange,
-  color = '#f5b544',
+  color = 'var(--color-spot)',
   height = 96,
   label,
   orientation = 'vertical',
@@ -195,7 +195,7 @@ export function Fader({
             style={{ width: `calc(${value}% - 2px)`, background: color, opacity: 0.85 }}
           />
           <div
-            className="absolute top-1/2 h-4 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-[3px] border border-white/25 bg-[#1b2028] shadow-[0_2px_6px_rgba(0,0,0,.6)]"
+            className="absolute top-1/2 h-4 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-[3px] border border-white/25 bg-line shadow-[0_2px_6px_rgba(0,0,0,.6)]"
             style={{ left: `${value}%` }}
           >
             <div className="absolute top-1 bottom-1 left-1/2 w-px -translate-x-1/2 bg-white/40" />
@@ -209,7 +209,7 @@ export function Fader({
             style={{ height: `calc(${value}% - 2px)`, background: color, opacity: 0.85 }}
           />
           <div
-            className="absolute left-1/2 h-3.5 w-6 -translate-x-1/2 -translate-y-1/2 rounded-[3px] border border-white/25 bg-[#1b2028] shadow-[0_2px_6px_rgba(0,0,0,.6)]"
+            className="absolute left-1/2 h-3.5 w-6 -translate-x-1/2 -translate-y-1/2 rounded-[3px] border border-white/25 bg-line shadow-[0_2px_6px_rgba(0,0,0,.6)]"
             style={{ bottom: `${value}%` }}
           >
             <div className="absolute top-1/2 right-1 left-1 h-px -translate-y-1/2 bg-white/40" />
@@ -220,7 +220,7 @@ export function Fader({
   )
 }
 
-const METER_COLORS = ['#3ddc84', '#3ddc84', '#3ddc84', '#3ddc84', '#f5b544', '#f5b544', '#f87171']
+const METER_COLORS = ['var(--color-signal)', 'var(--color-signal)', 'var(--color-signal)', 'var(--color-signal)', 'var(--color-spot)', 'var(--color-spot)', 'var(--color-coral)']
 
 export function Meter({ level, segments = 14, className = '' }) {
   return (
@@ -233,7 +233,7 @@ export function Meter({ level, segments = 14, className = '' }) {
           <div
             key={i}
             className="w-full flex-1 rounded-[1px]"
-            style={{ background: on ? color : '#1c2129' }}
+            style={{ background: on ? color : 'var(--color-line)' }}
           />
         )
       })}
@@ -250,8 +250,8 @@ export function useMeter(active = true, _seed = 1) {
 export function EngineBadge({ engine }) {
   const tone =
     engine === 'SF2'
-      ? 'border-amber-300/25 bg-amber-300/10 text-amber-200'
-      : 'border-cyan-300/25 bg-cyan-300/10 text-cyan-200'
+      ? 'border-spot/25 bg-spot/10 text-spot'
+      : 'border-signal/25 bg-signal/10 text-signal'
   return (
     <span className={`rounded border px-1 py-px font-mono text-[9px] leading-none ${tone}`}>
       {engine}
@@ -283,10 +283,10 @@ export function PowerDot({ on, onToggle, label = 'Ativar camada' }) {
       aria-label={label}
       onClick={onToggle}
       className={`grid size-5 place-items-center rounded-full border outline-none transition-colors focus-visible:ring-2 focus-visible:ring-white/60 ${
-        on ? 'border-emerald-300/50 bg-emerald-400/15' : 'border-white/15 bg-white/5'
+        on ? 'border-signal/50 bg-signal/15' : 'border-white/15 bg-white/5'
       }`}
     >
-      <span className={`size-2 rounded-full ${on ? 'bg-emerald-300 shadow-[0_0_8px_#34d399]' : 'bg-white/25'}`} />
+      <span className={`size-2 rounded-full ${on ? 'bg-signal shadow-[0_0_8px_var(--color-signal)]' : 'bg-white/25'}`} />
     </button>
   )
 }
@@ -328,11 +328,11 @@ function PluginConfig({ plugin, onChange, onClose }) {
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md overflow-hidden rounded-xl border border-white/12 bg-[#0d1014] shadow-[0_24px_80px_rgba(0,0,0,.7)]"
+        className="w-full max-w-md overflow-hidden rounded-xl border border-white/12 bg-surface shadow-[0_24px_80px_rgba(0,0,0,.7)]"
       >
         <header className="flex items-center gap-2.5 border-b border-white/8 px-4 py-3">
           <span
-            className={`size-2 rounded-full ${plugin.on ? 'bg-emerald-300 shadow-[0_0_8px_#34d399]' : 'bg-white/25'}`}
+            className={`size-2 rounded-full ${plugin.on ? 'bg-signal shadow-[0_0_8px_var(--color-signal)]' : 'bg-white/25'}`}
           />
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="truncate text-[13px] font-medium">
@@ -349,7 +349,7 @@ function PluginConfig({ plugin, onChange, onClose }) {
             aria-label={plugin.on ? `Desativar ${plugin.name}` : `Ativar ${plugin.name}`}
             className={`rounded border px-2 py-1 font-mono text-[9px] outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
               plugin.on
-                ? 'border-emerald-300/40 bg-emerald-300/10 text-emerald-200'
+                ? 'border-signal/40 bg-signal/10 text-signal'
                 : 'border-white/12 text-white/40 hover:text-white'
             }`}
           >
@@ -372,7 +372,7 @@ function PluginConfig({ plugin, onChange, onClose }) {
                     params: plugin.params.map((p, i) => (i === index ? { ...p, value } : p)),
                   })
                 }
-                color="#f5b544"
+                color="var(--color-spot)"
                 size={44}
               />
             </div>
@@ -386,7 +386,7 @@ function PluginConfig({ plugin, onChange, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md bg-[#f5b544] px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
+            className="rounded-md bg-spot px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
           >
             Concluído
           </button>
@@ -413,7 +413,7 @@ export function PluginStack({ plugins, onChange, compact = false }) {
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <span className="font-mono text-[9px] tracking-[0.14em] text-white/35">PLUGINS</span>
-          <span className="rounded border border-emerald-300/25 bg-emerald-300/10 px-1 py-px font-mono text-[8px] leading-none text-emerald-200">
+          <span className="rounded border border-signal/25 bg-signal/10 px-1 py-px font-mono text-[8px] leading-none text-signal">
             GLOBAL
           </span>
         </div>
@@ -431,7 +431,7 @@ export function PluginStack({ plugins, onChange, compact = false }) {
             <span
               aria-hidden="true"
               className={`size-1.5 shrink-0 rounded-full ${
-                plugin.on ? 'bg-emerald-300 shadow-[0_0_6px_#34d399]' : 'bg-white/20'
+                plugin.on ? 'bg-signal shadow-[0_0_6px_var(--color-signal)]' : 'bg-white/20'
               }`}
             />
             <span className={`min-w-0 flex-1 truncate text-[10px] ${plugin.on ? 'text-white/70' : 'text-white/30'}`}>
@@ -445,7 +445,7 @@ export function PluginStack({ plugins, onChange, compact = false }) {
               aria-label={plugin.on ? `Desativar ${plugin.name}` : `Ativar ${plugin.name}`}
               className={`rounded border px-1 py-0.5 font-mono text-[8px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
                 plugin.on
-                  ? 'border-emerald-300/35 text-emerald-200'
+                  ? 'border-signal/35 text-signal'
                   : 'border-white/12 text-white/30 hover:text-white/70'
               }`}
             >

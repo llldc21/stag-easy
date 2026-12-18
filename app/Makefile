@@ -36,6 +36,8 @@ ui:
 app: $(BIN) $(APP)/Contents/Info.plist
 	@mkdir -p $(APP)/Contents/Resources/ui
 	@cp -R resources/ui/. $(APP)/Contents/Resources/ui/
+	@mkdir -p $(APP)/Contents/Resources
+	@cp resources/StagEasy.icns $(APP)/Contents/Resources/StagEasy.icns
 	@codesign --force --sign - $(APP) 2>/dev/null || true
 
 run: app

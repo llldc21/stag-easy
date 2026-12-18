@@ -6,6 +6,8 @@
   <string>pt_BR</string>
   <key>CFBundleExecutable</key>
   <string>StagEasy</string>
+  <key>CFBundleIconFile</key>
+  <string>StagEasy</string>
   <key>CFBundleIdentifier</key>
   <string>com.stageasy.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
