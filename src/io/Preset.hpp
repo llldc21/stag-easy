@@ -57,6 +57,14 @@ struct PluginState {
 // The default master chain, also used by the UI when no preset is loaded.
 std::vector<PluginState> defaultPlugins();
 
+// One drumpad timbre. note is one of kDrumPadNotes.
+struct PadTimbre {
+  int note = -1;
+  std::string path;
+  // Unknown JSON fields, kept verbatim so a resave never drops them.
+  std::vector<std::pair<std::string, std::string>> extras;
+};
+
 struct Preset {
   int version = kPresetVersion;
   std::string id;
@@ -69,6 +77,10 @@ struct Preset {
   std::vector<PluginState> plugins = defaultPlugins();
   int drumpadOctave = 3;
   bool drumpadContinuous = false;
+  std::vector<PadTimbre> drumPads;
+  // True when the JSON had the drumPads key, even an empty one. Not serialized:
+  // it tells an old preset (seed the legacy global timbre) from an explicit [].
+  bool drumPadsSpecified = false;
   std::vector<std::pair<std::string, std::string>> extras;
 };
 

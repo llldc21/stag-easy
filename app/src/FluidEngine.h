@@ -18,6 +18,8 @@ public:
   bool ready() const { return synth_ != nullptr; }
 
   bool loadSoundfont(const std::string& path, int& soundfontId, std::string& error);
+  bool unloadSoundfont(int soundfontId, std::string& error);
+  bool setChannelType(int channel, bool drum);
   bool selectProgram(int channel, int soundfontId, int bank, int program,
                      std::string* presetName, std::string& error);
   bool selectDrumKit(int channel, int soundfontId);

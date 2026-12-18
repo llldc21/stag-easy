@@ -36,9 +36,17 @@ float peakOf(const float* data, int count) {
   return peak;
 }
 
-void writeSineWav(const std::filesystem::path& path) {
+std::string megabytes(std::size_t bytes) {
+  const double value = static_cast<double>(bytes) / (1024.0 * 1024.0);
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.0f MB", value);
+  return text;
+}
+
+void writeSineWav(const std::filesystem::path& path, float frequency = 440.0f,
+                  int frames = 12000) {
   constexpr int kRate = 48000;
-  constexpr int kFrames = 12000;
+  const int kFrames = frames;
   std::ofstream out(path, std::ios::binary);
   const auto u32 = [&](std::uint32_t v) {
     const char bytes[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
@@ -63,7 +71,7 @@ void writeSineWav(const std::filesystem::path& path) {
   out.write("data", 4);
   u32(kFrames * 2);
   for (int i = 0; i < kFrames; ++i) {
-    const float value = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * i / kRate);
+    const float value = 0.4f * std::sin(2.0f * 3.14159265f * frequency * i / kRate);
     u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(value * 32767.0f)));
   }
 }
@@ -193,6 +201,7 @@ bool AppCore::start(int bufferSize, std::string& error) {
   if (!synth_.prepare(audio_.sampleRate(), error)) {
     return false;
   }
+  configureSynthChannels();
   settings_.sampleRate = audio_.sampleRate();
   master_.prepare(audio_.sampleRate(), 1024);
   applyPadVolume(true);
@@ -204,15 +213,11 @@ bool AppCore::start(int bufferSize, std::string& error) {
   if (!loadActiveSetlist(error)) {
     return false;
   }
-  if (!settings_.drumTimbrePath.empty()) {
-    std::string loadError;
-    if (!loadPadTimbreLocked(true, settings_.drumTimbrePath, loadError)) {
-      error = loadError; // a missing pad timbre is reported, but the app still runs
-    }
-  }
+  loadPresetPadTimbres(error);
+  applyPadVolume(true);
   if (!settings_.continuousTimbrePath.empty()) {
     std::string loadError;
-    if (!loadPadTimbreLocked(false, settings_.continuousTimbrePath, loadError)) {
+    if (!loadContinuousTimbreLocked(settings_.continuousTimbrePath, loadError)) {
       error = loadError;
     }
   }
@@ -237,11 +242,26 @@ void AppCore::stop() {
 bool AppCore::loadInitialState(std::string& error) {
   stag::PresetRepository repository(presets_);
   const stag::PresetLoadResult loaded = repository.load("main");
+  bool needsSave = loaded.status != stag::LoadStatus::Ok;
   if (loaded.status == stag::LoadStatus::Ok) {
     preset_ = loaded.preset;
     preset_.id = "main";
   } else {
     createDefaultPreset();
+  }
+  presetReadOnly_ = loaded.status == stag::LoadStatus::ReadOnly;
+
+  // One-time seed from the legacy global drumpad timbre. After this the preset
+  // is the only source: a pad without an entry is silent.
+  if (!preset_.drumPadsSpecified) {
+    preset_.drumPadsSpecified = true;
+    preset_.drumPads.clear();
+    if (!settings_.drumTimbrePath.empty()) {
+      for (int note : stag::kDrumPadNotes) {
+        preset_.drumPads.push_back(stag::PadTimbre{note, settings_.drumTimbrePath, {}});
+      }
+    }
+    needsSave = true;
   }
 
   layerCount_ = static_cast<int>(std::min<std::size_t>(preset_.layers.size(), stag::kMaxLayers));
@@ -249,7 +269,7 @@ bool AppCore::loadInitialState(std::string& error) {
   for (int i = 0; i < layerCount_; ++i) {
     auto& layer = layers_[i];
     layer.data = preset_.layers[i];
-    layer.channel = i < 9 ? i : i + 1; // channel 9 is reserved for drums
+    layer.channel = i;
     if (!layer.data.samplePath.empty()) {
       std::string loadError;
       if (!loadLayerTimbre(i, layer.data.samplePath, loadError)) {
@@ -292,7 +312,7 @@ bool AppCore::loadInitialState(std::string& error) {
   auRevision_ = 1;
   refreshStatusStrings();
 
-  if (loaded.status != stag::LoadStatus::Ok) {
+  if (needsSave && !presetReadOnly_) {
     std::string saveError;
     savePreset(saveError);
   }
@@ -583,6 +603,96 @@ void AppCore::applyLayerCommand(const LayerCommand& command) {
   }
 }
 
+void AppCore::configureSynthChannels() {
+  for (int channel : kPadChannels) {
+    synth_.setChannelType(channel, true);
+  }
+}
+
+bool AppCore::acquireSoundfont(const std::string& path, int& id, std::string& error) {
+  const auto found = soundfonts_.find(path);
+  if (found != soundfonts_.end()) {
+    id = found->second;
+    ++soundfontRefs_[id];
+    return true;
+  }
+  if (!synth_.loadSoundfont(path, id, error)) {
+    return false;
+  }
+  soundfonts_[path] = id;
+  ++soundfontRefs_[id];
+  return true;
+}
+
+void AppCore::releaseSoundfont(int id) {
+  const auto found = soundfontRefs_.find(id);
+  if (found == soundfontRefs_.end()) {
+    return;
+  }
+  if (found->second > 1) {
+    --found->second;
+    return;
+  }
+  soundfontRefs_.erase(found);
+  for (auto entry = soundfonts_.begin(); entry != soundfonts_.end();) {
+    if (entry->second == id) {
+      entry = soundfonts_.erase(entry);
+    } else {
+      ++entry;
+    }
+  }
+  std::string error;
+  synth_.unloadSoundfont(id, error);
+}
+
+std::size_t AppCore::padMemoryBytesLocked() const {
+  std::size_t total = 0;
+  std::set<std::string> wavPaths;
+  std::set<std::string> sf2Paths;
+  for (const PadRuntime& pad : drumPads_) {
+    if (pad.wavLoaded) {
+      wavPaths.insert(pad.path);
+    } else if (pad.synthLoaded) {
+      sf2Paths.insert(pad.path);
+    }
+  }
+  for (const std::string& path : wavPaths) {
+    const auto found = padWavPlayers_.find(path);
+    if (found != padWavPlayers_.end() && found->second) {
+      total += found->second->memoryBytes();
+    }
+  }
+  for (const std::string& path : sf2Paths) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (!ec) {
+      total += static_cast<std::size_t>(size);
+    }
+  }
+  return total;
+}
+
+void AppCore::releasePadResources(PadRuntime& pad) {
+  if (pad.wavLoaded) {
+    const auto found = padWavRefs_.find(pad.path);
+    if (found != padWavRefs_.end()) {
+      if (found->second > 1) {
+        --found->second;
+      } else {
+        padWavRefs_.erase(found);
+        padWavPlayers_.erase(pad.path);
+      }
+    }
+  }
+  if (pad.soundfontId >= 0) {
+    releaseSoundfont(pad.soundfontId);
+  }
+  pad.wav.reset();
+  pad.wavLoaded = false;
+  pad.soundfontId = -1;
+  pad.synthLoaded = false;
+}
+
 bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& error) {
   if (index < 0 || index >= layerCount_) {
     error = "invalid layer";
@@ -595,12 +705,17 @@ bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& e
   if (ext == ".sf2") {
     int id = -1;
     const auto found = soundfonts_.find(path);
-    if (found != soundfonts_.end()) {
+    const bool cached = found != soundfonts_.end();
+    if (cached) {
       id = found->second;
-    } else if (!synth_.loadSoundfont(path, id, error)) {
-      return false;
-    } else {
-      soundfonts_[path] = id;
+    }
+    const int oldId = layer.soundfontId;
+    bool acquired = false;
+    if (!cached || id != oldId) {
+      if (!acquireSoundfont(path, id, error)) {
+        return false;
+      }
+      acquired = true;
     }
     if (id < 0) {
       error = "soundfont failed to load";
@@ -609,10 +724,18 @@ bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& e
     std::string presetName;
     if (!synth_.selectProgram(layer.channel, id, layer.bank, layer.program, &presetName,
                               error)) {
+      if (acquired) {
+        releaseSoundfont(id);
+      }
       return false;
     }
+    if (acquired) {
+      if (oldId >= 0) {
+        releaseSoundfont(oldId);
+      }
+      layer.soundfontId = id;
+    }
     // The drum pad keeps its own timbre: a layer timbre never selects a kit.
-    layer.soundfontId = id;
     layer.synthLoaded = true;
     layer.wavLoaded = false;
     layer.data.name = presetName.empty() ? file.stem().string() : presetName;
@@ -621,6 +744,10 @@ bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& e
       return false;
     }
     layer.wav.prepare(audio_.sampleRate());
+    if (layer.soundfontId >= 0) {
+      releaseSoundfont(layer.soundfontId);
+      layer.soundfontId = -1;
+    }
     layer.wavLoaded = true;
     layer.synthLoaded = false;
     layer.data.name = layer.wav.name();
@@ -661,19 +788,7 @@ bool AppCore::loadTimbre(int layerIndex, const std::string& path, std::string& e
   }
   if (std::abs(audio_.sampleRate() - oldRate) > 0.5) {
     synth_.prepare(audio_.sampleRate(), reopenError);
-    for (int i = 0; i < layerCount_; ++i) {
-      if (!layers_[i].data.samplePath.empty()) {
-        loadLayerTimbre(i, layers_[i].data.samplePath, reopenError);
-      }
-    }
-    // prepare() recreates the synth, so the pads must be restored too, each
-    // from its own timbre.
-    if (!settings_.drumTimbrePath.empty()) {
-      loadPadTimbreLocked(true, settings_.drumTimbrePath, reopenError);
-    }
-    if (!settings_.continuousTimbrePath.empty()) {
-      loadPadTimbreLocked(false, settings_.continuousTimbrePath, reopenError);
-    }
+    reloadTimbresAfterPrepare();
   }
   ready_.store(true);
   return ok;
@@ -681,65 +796,68 @@ bool AppCore::loadTimbre(int layerIndex, const std::string& path, std::string& e
 
 // Audio is stopped by the caller. Loads a timbre for the drumpad or for the
 // continuous pads on their own channels, independent of the layer timbres.
-bool AppCore::loadPadTimbreLocked(bool drum, const std::string& path, std::string& error) {
+bool AppCore::loadContinuousTimbreLocked(const std::string& path, std::string& error) {
   const std::filesystem::path file(path);
   const std::string ext = lowerExtension(file);
-  const int channel = drum ? kDrumChannel : kContinuousChannel;
-  WavPlayer& wav = drum ? drumWav_ : continuousWav_;
-  bool& wavLoaded = drum ? drumWavLoaded_ : continuousWavLoaded_;
-  bool& timbreLoaded = drum ? drumTimbreLoaded_ : continuousTimbreLoaded_;
+  const int channel = kContinuousChannel;
 
   synth_.controlChange(channel, 120, 0); // all sounds off before switching
-  wav.allNotesOff();
+  continuousWav_.allNotesOff();
   activeContinuousNote_ = -1;
 
   std::string name;
   if (ext == ".sf2") {
     // Continuous pads must outlast one-shot samples, so they load a copy of
-    // the soundfont whose samples loop. The drumpad keeps the original.
+    // the soundfont whose samples loop.
+    const std::filesystem::path loopDir = support_.empty()
+        ? std::filesystem::temp_directory_path() / "StagEasy-loops"
+        : support_ / "loops";
     std::string loadPath = path;
-    if (!drum) {
-      const std::filesystem::path loopDir = support_.empty()
-          ? std::filesystem::temp_directory_path() / "StagEasy-loops"
-          : support_ / "loops";
-      const std::string looped = stag::makeLoopedSoundfont(path, loopDir);
-      if (!looped.empty()) {
-        loadPath = looped;
-      }
+    const std::string looped = stag::makeLoopedSoundfont(path, loopDir);
+    if (!looped.empty()) {
+      loadPath = looped;
     }
     int id = -1;
     const auto found = soundfonts_.find(loadPath);
-    if (found != soundfonts_.end()) {
+    const bool cached = found != soundfonts_.end();
+    if (cached) {
       id = found->second;
-    } else if (!synth_.loadSoundfont(loadPath, id, error)) {
-      return false;
-    } else {
-      soundfonts_[loadPath] = id;
     }
-    if (drum) {
-      if (!synth_.selectDrumKit(channel, id)) {
-        error = "kit de bateria não encontrado em " + file.filename().string();
+    const int oldId = continuousSoundfontId_;
+    bool acquired = false;
+    if (!cached || id != oldId) {
+      if (!acquireSoundfont(loadPath, id, error)) {
         return false;
       }
-      drumSoundfontId_ = id;
-      name = file.stem().string();
-    } else {
-      if (!synth_.selectProgram(channel, id, 0, 0, &name, error)) {
-        return false;
+      acquired = true;
+    }
+    if (!synth_.selectProgram(channel, id, 0, 0, &name, error)) {
+      if (acquired) {
+        releaseSoundfont(id);
+      }
+      return false;
+    }
+    if (acquired) {
+      if (oldId >= 0) {
+        releaseSoundfont(oldId);
       }
       continuousSoundfontId_ = id;
     }
-    wavLoaded = false;
-    timbreLoaded = true;
+    continuousWavLoaded_ = false;
+    continuousTimbreLoaded_ = true;
   } else if (ext == ".wav") {
-    if (!wav.load(path, error)) {
+    if (!continuousWav_.load(path, error)) {
       return false;
     }
-    wav.prepare(audio_.sampleRate());
-    wav.setLoop(!drum);
-    wavLoaded = true;
-    timbreLoaded = true;
-    name = wav.name();
+    continuousWav_.prepare(audio_.sampleRate());
+    continuousWav_.setLoop(true);
+    if (continuousSoundfontId_ >= 0) {
+      releaseSoundfont(continuousSoundfontId_);
+      continuousSoundfontId_ = -1;
+    }
+    continuousWavLoaded_ = true;
+    continuousTimbreLoaded_ = true;
+    name = continuousWav_.name();
   } else {
     error = "formato não suportado: " + ext;
     return false;
@@ -747,52 +865,303 @@ bool AppCore::loadPadTimbreLocked(bool drum, const std::string& path, std::strin
 
   {
     std::lock_guard<std::mutex> lock(statusMutex_);
-    (drum ? drumTimbreName_ : continuousTimbreName_) = name;
+    continuousTimbreName_ = name;
   }
-  applyPadVolume(drum);
+  applyPadVolume(false);
   return true;
 }
 
-bool AppCore::loadPadTimbre(bool drum, const std::string& path, std::string& error) {
+void AppCore::loadPresetPadTimbres(std::string& error) {
+  for (const stag::PadTimbre& entry : preset_.drumPads) {
+    const int index = stag::drumPadIndex(entry.note);
+    if (index < 0) {
+      continue;
+    }
+    std::string loadError;
+    // A pad over the size cap stays empty and silent; the other pads load.
+    if (!installPadTimbreLocked(index, entry.path, nullptr, false, true, loadError)) {
+      error = loadError; // reported, but the app still runs
+    }
+  }
+}
+
+bool AppCore::installPadTimbreLocked(int index, const std::string& path,
+                                     std::shared_ptr<WavPlayer> decoded, bool persist,
+                                     bool enforceLimits, std::string& error) {  if (index < 0 || index >= stag::kDrumPadCount) {
+    error = "pad inválido";
+    return false;
+  }
+  if (persist && presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  const std::filesystem::path file(path);
+  const std::string ext = lowerExtension(file);
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec) || !std::filesystem::is_regular_file(file, ec)) {
+    error = "arquivo não encontrado: " + path;
+    return false;
+  }
+  if (ext != ".wav" && ext != ".sf2") {
+    error = "formato não suportado: " + ext;
+    return false;
+  }
+
+  PadRuntime old = drumPads_[static_cast<std::size_t>(index)];
+  const int channel = kPadChannels[static_cast<std::size_t>(index)];
+  synth_.controlChange(channel, 120, 0); // all sounds off before switching
+  if (old.wav) {
+    // Release only this pad's note: the player is shared by path, so
+    // allNotesOff would cut a neighbour pad playing the same WAV.
+    old.wav->noteOff(old.note);
+  }
+
+  PadRuntime fresh;
+  fresh.note = stag::kDrumPadNotes[static_cast<std::size_t>(index)];
+  fresh.channel = channel;
+  fresh.path = path;
+  if (ext == ".wav") {
+    const auto cached = padWavPlayers_.find(path);
+    if (cached != padWavPlayers_.end()) {
+      fresh.wav = cached->second;
+    } else if (decoded) {
+      fresh.wav = decoded;
+    } else {
+      fresh.wav = std::make_shared<WavPlayer>();
+      if (!fresh.wav->load(path, error, enforceLimits ? maxPadBytes_ : 0)) {
+        return false;
+      }
+      fresh.wav->prepare(audio_.sampleRate());
+    }
+    if (enforceLimits && fresh.wav->memoryBytes() > maxPadBytes_) {
+      error = "timbre grande demais: " + megabytes(fresh.wav->memoryBytes()) +
+              " (limite " + megabytes(maxPadBytes_) + " por pad)";
+      return false;
+    }
+    if (padWavPlayers_.find(path) == padWavPlayers_.end()) {
+      padWavPlayers_[path] = fresh.wav;
+    }
+    ++padWavRefs_[path];
+    fresh.wavLoaded = true;
+    fresh.name = fresh.wav->name();
+  } else {
+    const auto size = std::filesystem::file_size(file, ec);
+    if (enforceLimits && !ec && size > maxPadBytes_) {
+      error = "timbre grande demais: " + megabytes(static_cast<std::size_t>(size)) +
+              " (limite " + megabytes(maxPadBytes_) + " por pad)";
+      return false;
+    }
+    if (!acquireSoundfont(path, fresh.soundfontId, error)) {
+      return false;
+    }
+    if (!synth_.selectDrumKit(channel, fresh.soundfontId)) {
+      releaseSoundfont(fresh.soundfontId);
+      error = "kit de bateria não encontrado em " + file.filename().string();
+      return false;
+    }
+    fresh.synthLoaded = true;
+    fresh.name = file.stem().string();
+  }
+
+  drumPads_[static_cast<std::size_t>(index)] = fresh;
+  const auto rollback = [&]() {
+    PadRuntime installed = drumPads_[static_cast<std::size_t>(index)];
+    releasePadResources(installed);
+    drumPads_[static_cast<std::size_t>(index)] = old;
+  };
+
+  if (enforceLimits) {
+    const std::size_t total = padMemoryBytesLocked();
+    if (total > maxPadsBytes_) {
+      rollback();
+      error = "memória dos pads cheia: " + megabytes(total) + " de " +
+              megabytes(maxPadsBytes_);
+      return false;
+    }
+  }
+
+  if (persist) {
+    const stag::Preset previous = preset_;
+    auto& pads = preset_.drumPads;
+    pads.erase(std::remove_if(pads.begin(), pads.end(),
+                              [&fresh](const stag::PadTimbre& pad) {
+                                return pad.note == fresh.note;
+                              }),
+               pads.end());
+    pads.push_back(stag::PadTimbre{fresh.note, path, {}});
+    preset_.drumPadsSpecified = true;
+    if (!savePreset(error)) {
+      preset_ = previous;
+      rollback();
+      return false;
+    }
+  }
+
+  releasePadResources(old);
+  return true;
+}
+
+bool AppCore::loadDrumPadTimbre(int note, const std::string& path, std::string& error) {
+  const int index = stag::drumPadIndex(note);
+  if (index < 0) {
+    error = "pad inválido";
+    return false;
+  }
+  if (presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  const std::string ext = lowerExtension(path);
+  if (ext != ".wav" && ext != ".sf2") {
+    error = "formato não suportado: " + ext;
+    return false;
+  }
+
+  // Decode the WAV before taking the control lock, so the UI and the audio
+  // thread keep running during the slow part. The size cap is checked from the
+  // header, before the samples are allocated.
+  std::shared_ptr<WavPlayer> decoded;
+  if (ext == ".wav") {
+    decoded = std::make_shared<WavPlayer>();
+    if (!decoded->load(path, error, maxPadBytes_)) {
+      return false;
+    }
+    decoded->prepare(audio_.sampleRate());
+  }
+
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
   const double oldRate = audio_.sampleRate();
   const int oldBuffer = bufferSize_;
   ready_.store(false);
   audio_.close();
 
-  const bool ok = loadPadTimbreLocked(drum, path, error);
+  const bool ok = installPadTimbreLocked(index, path, decoded, true, true, error);
 
   std::string reopenError;
-  if (!audio_.open([this](float* l, float* r, int n) { render(l, r, n); }, oldBuffer,
-                   reopenError)) {
+  if (!reopenAudioLocked(oldBuffer, oldRate, reopenError)) {
     error = reopenError;
     return false;
   }
-  if (std::abs(audio_.sampleRate() - oldRate) > 0.5) {
-    synth_.prepare(audio_.sampleRate(), reopenError);
-    for (int i = 0; i < layerCount_; ++i) {
-      if (!layers_[i].data.samplePath.empty()) {
-        loadLayerTimbre(i, layers_[i].data.samplePath, reopenError);
-      }
-    }
-    // Restore each pad from its own timbre, including the one just loaded.
-    const std::string& drumPath = drum ? path : settings_.drumTimbrePath;
-    const std::string& continuousPath = drum ? settings_.continuousTimbrePath : path;
-    if (!drumPath.empty()) {
-      loadPadTimbreLocked(true, drumPath, reopenError);
-    }
-    if (!continuousPath.empty()) {
-      loadPadTimbreLocked(false, continuousPath, reopenError);
-    }
-  }
-  ready_.store(true);
+  return ok;
+}
 
+bool AppCore::removeDrumPadTimbre(int note, std::string& error) {
+  const int index = stag::drumPadIndex(note);
+  if (index < 0) {
+    error = "pad inválido";
+    return false;
+  }
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  ready_.store(false);
+  audio_.close();
+
+  const bool ok = removeDrumPadTimbreLocked(note, error);
+
+  std::string reopenError;
+  if (!reopenAudioLocked(oldBuffer, oldRate, reopenError)) {
+    error = reopenError;
+    return false;
+  }
+  return ok;
+}
+
+bool AppCore::removeDrumPadTimbreLocked(int note, std::string& error) {
+  const int index = stag::drumPadIndex(note);
+  if (index < 0) {
+    error = "pad inválido";
+    return false;
+  }
+  const stag::Preset previous = preset_;
+  auto& pads = preset_.drumPads;
+  pads.erase(std::remove_if(pads.begin(), pads.end(),
+                            [note](const stag::PadTimbre& pad) { return pad.note == note; }),
+             pads.end());
+  preset_.drumPadsSpecified = true;
+  if (!savePreset(error)) {
+    preset_ = previous;
+    return false;
+  }
+
+  PadRuntime& pad = drumPads_[static_cast<std::size_t>(index)];
+  synth_.controlChange(pad.channel, 120, 0);
+  if (pad.wav) {
+    // Only this pad's note; the WAV player may be shared with another pad.
+    pad.wav->noteOff(pad.note);
+  }
+  releasePadResources(pad);
+  PadRuntime fresh;
+  fresh.note = note;
+  fresh.channel = kPadChannels[static_cast<std::size_t>(index)];
+  pad = fresh;
+  applyPadVolume(true);
+  return true;
+}
+
+bool AppCore::loadContinuousTimbre(const std::string& path, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  ready_.store(false);
+  audio_.close();
+
+  const bool ok = loadContinuousTimbreLocked(path, error);
+
+  std::string reopenError;
+  if (!reopenAudioLocked(oldBuffer, oldRate, reopenError)) {
+    error = reopenError;
+    return false;
+  }
   if (ok) {
-    (drum ? settings_.drumTimbrePath : settings_.continuousTimbrePath) = path;
+    settings_.continuousTimbrePath = path;
     saveSettings();
   }
   return ok;
 }
+
+void AppCore::reloadTimbresAfterPrepare() {
+  // prepare() recreates the synth: old ids are dead. Drop them without
+  // unloading, keep the WAV players, then restore every timbre.
+  soundfonts_.clear();
+  soundfontRefs_.clear();
+  for (int i = 0; i < layerCount_; ++i) {
+    layers_[i].soundfontId = -1;
+    layers_[i].synthLoaded = false;
+  }
+  for (PadRuntime& pad : drumPads_) {
+    pad.soundfontId = -1;
+    pad.synthLoaded = false;
+    if (pad.wav) {
+      pad.wav->prepare(audio_.sampleRate());
+    }
+  }
+  continuousSoundfontId_ = -1;
+  configureSynthChannels();
+
+  std::string ignored;
+  for (int i = 0; i < layerCount_; ++i) {
+    if (!layers_[i].data.samplePath.empty()) {
+      loadLayerTimbre(i, layers_[i].data.samplePath, ignored);
+    }
+  }
+  for (const stag::PadTimbre& entry : preset_.drumPads) {
+    const int index = stag::drumPadIndex(entry.note);
+    if (index >= 0) {
+      installPadTimbreLocked(index, entry.path, nullptr, false, true, ignored);
+    }
+  }
+  if (!settings_.continuousTimbrePath.empty()) {
+    loadContinuousTimbreLocked(settings_.continuousTimbrePath, ignored);
+  }
+  applyPadVolume(true);
+  applyPadVolume(false);
+}
+
 
 bool AppCore::addLayer(std::string& error) {
   std::lock_guard<std::recursive_mutex> control(controlMutex_);
@@ -814,7 +1183,7 @@ bool AppCore::addLayer(std::string& error) {
   data.color = kColors[index % 8];
   data.midiChannel = -1;
   layers_[index].data = data;
-  layers_[index].channel = index < 9 ? index : index + 1;
+  layers_[index].channel = index;
   layers_[index].synthLoaded = false;
   layers_[index].wavLoaded = false;
   layers_[index].audible = true;
@@ -833,11 +1202,7 @@ bool AppCore::addLayer(std::string& error) {
   }
   if (std::abs(audio_.sampleRate() - oldRate) > 0.5) {
     synth_.prepare(audio_.sampleRate(), reopenError);
-    for (int i = 0; i < layerCount_; ++i) {
-      if (!layers_[i].data.samplePath.empty()) {
-        loadLayerTimbre(i, layers_[i].data.samplePath, reopenError);
-      }
-    }
+    reloadTimbresAfterPrepare();
   }
   ready_.store(true);
   refreshStatusStrings();
@@ -861,6 +1226,10 @@ bool AppCore::removeLayer(int index, std::string& error) {
 
   synth_.controlChange(layers_[index].channel, 120, 0); // all sounds off
   layers_[index].wav.allNotesOff();
+  if (layers_[index].soundfontId >= 0) {
+    releaseSoundfont(layers_[index].soundfontId);
+    layers_[index].soundfontId = -1;
+  }
   for (int i = index; i < layerCount_ - 1; ++i) {
     layers_[i] = std::move(layers_[i + 1]);
   }
@@ -870,7 +1239,7 @@ bool AppCore::removeLayer(int index, std::string& error) {
   preset_.layers.resize(static_cast<std::size_t>(layerCount_));
 
   for (int i = 0; i < layerCount_; ++i) {
-    layers_[i].channel = i < 9 ? i : i + 1; // channel 9 is reserved for drums
+    layers_[i].channel = i;
     applyLayerMix(i);
   }
   // The synth programs live on the old channels, so reload every remaining
@@ -894,17 +1263,7 @@ bool AppCore::removeLayer(int index, std::string& error) {
   }
   if (std::abs(audio_.sampleRate() - oldRate) > 0.5) {
     synth_.prepare(audio_.sampleRate(), reopenError);
-    for (int i = 0; i < layerCount_; ++i) {
-      if (!layers_[i].data.samplePath.empty()) {
-        loadLayerTimbre(i, layers_[i].data.samplePath, reopenError);
-      }
-    }
-    if (!settings_.drumTimbrePath.empty()) {
-      loadPadTimbreLocked(true, settings_.drumTimbrePath, reopenError);
-    }
-    if (!settings_.continuousTimbrePath.empty()) {
-      loadPadTimbreLocked(false, settings_.continuousTimbrePath, reopenError);
-    }
+    reloadTimbresAfterPrepare();
   }
   ready_.store(true);
   return true;
@@ -958,17 +1317,7 @@ bool AppCore::reopenAudioLocked(int bufferSize, double oldRate, std::string& err
   }
   if (std::abs(audio_.sampleRate() - oldRate) > 0.5) {
     synth_.prepare(audio_.sampleRate(), reopenError);
-    for (int i = 0; i < layerCount_; ++i) {
-      if (!layers_[i].data.samplePath.empty()) {
-        loadLayerTimbre(i, layers_[i].data.samplePath, reopenError);
-      }
-    }
-    if (!settings_.drumTimbrePath.empty()) {
-      loadPadTimbreLocked(true, settings_.drumTimbrePath, reopenError);
-    }
-    if (!settings_.continuousTimbrePath.empty()) {
-      loadPadTimbreLocked(false, settings_.continuousTimbrePath, reopenError);
-    }
+    reloadTimbresAfterPrepare();
   }
   ready_.store(true);
   return true;
@@ -1254,8 +1603,10 @@ void AppCore::render(float* outL, float* outR, int numSamples) {
     held.store(std::max(level, held.load(std::memory_order_relaxed) * 0.98f),
                std::memory_order_relaxed);
   }
-  if (drumWavLoaded_) {
-    drumWav_.render(outL, outR, numSamples);
+  for (const auto& entry : padWavPlayers_) {
+    if (entry.second) {
+      entry.second->render(outL, outR, numSamples);
+    }
   }
   if (continuousWavLoaded_) {
     continuousWav_.render(outL, outR, numSamples);
@@ -1384,11 +1735,17 @@ void AppCore::routeNoteOff(int channel, int note) {
 
 void AppCore::routePadNoteOn(bool drum, int note, int velocity) {
   if (drum) {
-    if (drumWavLoaded_) {
-      drumWav_.noteOn(note, velocity / 127.0f);
-    } else {
-      synth_.noteOn(kDrumChannel, note, velocity);
+    const int index = stag::drumPadIndex(note);
+    if (index < 0) {
+      return;
     }
+    const PadRuntime& pad = drumPads_[static_cast<std::size_t>(index)];
+    if (pad.wavLoaded && pad.wav) {
+      pad.wav->noteOn(note, velocity / 127.0f);
+    } else if (pad.synthLoaded) {
+      synth_.noteOn(pad.channel, note, velocity);
+    }
+    // No timbre: the pad is silent. It never falls back to a global kit.
     return;
   }
   if (!continuousWavLoaded_ && !continuousTimbreLoaded_) {
@@ -1415,10 +1772,15 @@ void AppCore::routePadNoteOn(bool drum, int note, int velocity) {
 
 void AppCore::routePadNoteOff(bool drum, int note) {
   if (drum) {
-    if (drumWavLoaded_) {
-      drumWav_.noteOff(note);
-    } else {
-      synth_.noteOff(kDrumChannel, note);
+    const int index = stag::drumPadIndex(note);
+    if (index < 0) {
+      return;
+    }
+    const PadRuntime& pad = drumPads_[static_cast<std::size_t>(index)];
+    if (pad.wavLoaded && pad.wav) {
+      pad.wav->noteOff(note);
+    } else if (pad.synthLoaded) {
+      synth_.noteOff(pad.channel, note);
     }
     return;
   }
@@ -1439,10 +1801,23 @@ void AppCore::applyPadVolume(bool drum) {
       std::clamp((drum ? drumVolume_ : continuousVolume_).load(std::memory_order_relaxed),
                  0.0f, 1.0f);
   const int cc = static_cast<int>(std::lround(volume * 127.0f));
-  if (synth_.ready()) {
-    synth_.controlChange(drum ? kDrumChannel : kContinuousChannel, 7, cc);
+  if (drum) {
+    if (synth_.ready()) {
+      for (int channel : kPadChannels) {
+        synth_.controlChange(channel, 7, cc);
+      }
+    }
+    for (const auto& entry : padWavPlayers_) {
+      if (entry.second) {
+        entry.second->setGain(volume);
+      }
+    }
+    return;
   }
-  (drum ? drumWav_ : continuousWav_).setGain(volume);
+  if (synth_.ready()) {
+    synth_.controlChange(kContinuousChannel, 7, cc);
+  }
+  continuousWav_.setGain(volume);
 }
 
 void AppCore::routeControlChange(int channel, int controller, int value) {
@@ -1459,7 +1834,9 @@ void AppCore::routeControlChange(int channel, int controller, int value) {
     for (int i = 0; i < layerCount_; ++i) {
       synth_.controlChange(layers_[i].channel, controller, value);
     }
-    synth_.controlChange(9, controller, value);
+    for (int padChannel : kPadChannels) {
+      synth_.controlChange(padChannel, controller, value);
+    }
     return;
   }
   for (int i = 0; i < layerCount_; ++i) {
@@ -1510,7 +1887,7 @@ void AppCore::processUiCommand(const UiCommand& command) {
   case UiCommand::Type::NoteOn:
   case UiCommand::Type::NoteOff: {
     const int recordChannel =
-        command.drum ? kDrumChannel
+        command.drum ? kRecordDrumChannel
         : command.continuous
             ? ((continuousWavLoaded_ || continuousTimbreLoaded_) ? kContinuousChannel : 0)
             : 0;
@@ -1566,7 +1943,11 @@ void AppCore::panic() {
     layerSounding_[static_cast<std::size_t>(i)].fill(false);
     layerEnv_[static_cast<std::size_t>(i)] = 0.0f;
   }
-  drumWav_.allNotesOff();
+  for (const auto& entry : padWavPlayers_) {
+    if (entry.second) {
+      entry.second->allNotesOff();
+    }
+  }
   continuousWav_.allNotesOff();
 }
 
@@ -1622,6 +2003,15 @@ AppCore::Status AppCore::status() const {
       entry.midiChannel = layer.midiChannel;
       status.layers.push_back(entry);
     }
+    for (int i = 0; i < stag::kDrumPadCount; ++i) {
+      const PadRuntime& pad = drumPads_[static_cast<std::size_t>(i)];
+      PadStatus entry;
+      entry.note = pad.note >= 0 ? pad.note : stag::kDrumPadNotes[static_cast<std::size_t>(i)];
+      entry.name = pad.name;
+      entry.path = pad.path;
+      entry.loaded = pad.wavLoaded || pad.synthLoaded;
+      status.drumPads.push_back(std::move(entry));
+    }
     for (const auto& host : auSlots_) {
       AuStatus entry;
       entry.id = host->pluginId();
@@ -1635,7 +2025,6 @@ AppCore::Status AppCore::status() const {
     std::lock_guard<std::mutex> lock(statusMutex_);
     status.timbre = timbreName_;
     status.preset = presetName_;
-    status.drumTimbre = drumTimbreName_;
     status.continuousTimbre = continuousTimbreName_;
     status.lowCut = pendingLowCut_.load() >= 0.0f ? pendingLowCut_.load() : lowCut_;
   }
@@ -1879,73 +2268,524 @@ int AppCore::runSelfTest() {
     setenv("HOME", savedHome.c_str(), 1);
   }
 
-  // 6. Pad timbre upload for the drumpad and continuous pads.
+  // 6. Per-pad timbres: independent players, silent empty pad, invalid file,
+  // replace, persistence, remove and one shared volume.
   {
-    const auto wavPath = temp / "pad.wav";
-    writeSineWav(wavPath);
     AppCore core;
     std::string error;
-    bool ok = core.loadPadTimbreLocked(true, wavPath.string(), error) &&
-              core.drumWavLoaded_ && core.drumTimbreLoaded_;
-    ok = core.loadPadTimbreLocked(false, wavPath.string(), error) && ok &&
-         core.continuousWavLoaded_ && core.continuousTimbreLoaded_;
+    const char* stage = "prepare";
+    bool ok = core.synth_.prepare(48000.0, error);
+    if (ok) {
+      core.configureSynthChannels();
+      core.presets_ = temp / "pad-presets";
+      std::filesystem::create_directories(core.presets_, ec);
+      core.preset_.id = "main";
+    }
 
-    // A looping continuous WAV keeps sounding after the sample end; the
-    // drumpad player stays one-shot.
-    auto wavRms = [](WavPlayer& player, int seconds) {
-      constexpr int kBlock = 512;
+    const int frequencies[stag::kDrumPadCount] = {220, 247, 262, 294, 330, 349};
+    std::array<std::filesystem::path, stag::kDrumPadCount> wavs;
+    for (int i = 0; i < stag::kDrumPadCount; ++i) {
+      wavs[static_cast<std::size_t>(i)] =
+          temp / ("pad-" + std::to_string(i) + ".wav");
+      writeSineWav(wavs[static_cast<std::size_t>(i)],
+                   static_cast<float>(frequencies[i]));
+    }
+    auto rms = [](WavPlayer& player, int frames) {
+      constexpr int kBlock = 256;
       std::array<float, kBlock> left{};
       std::array<float, kBlock> right{};
       double sum = 0.0;
       int count = 0;
-      for (int done = 0; done < 48000 * seconds; done += kBlock) {
+      for (int done = 0; done < frames; done += kBlock) {
         left.fill(0.0f);
         right.fill(0.0f);
         player.render(left.data(), right.data(), kBlock);
-        if (done >= 48000 * (seconds - 1)) {
-          for (float value : left) {
-            sum += static_cast<double>(value) * value;
-            ++count;
-          }
+        for (float value : left) {
+          sum += static_cast<double>(value) * value;
+          ++count;
         }
       }
       return count > 0 ? std::sqrt(sum / count) : 0.0;
     };
-    core.continuousWav_.noteOn(60, 1.0f);
-    ok = ok && wavRms(core.continuousWav_, 2) > 0.01;
-    core.continuousWav_.allNotesOff();
 
-    std::filesystem::path soundfont;
-    const auto music = homeDirectory() / "Music/SoundFonts";
-    if (std::filesystem::is_directory(music, ec)) {
-      for (const auto& entry : std::filesystem::directory_iterator(music, ec)) {
-        if (entry.is_regular_file() && lowerExtension(entry.path()) == ".sf2") {
-          soundfont = entry.path();
-          break;
+    // Renders the whole core, the real pad path, and returns the output RMS.
+    auto renderEnergy = [](AppCore& target, int blocks = 8) {
+      constexpr int kBlock = 256;
+      std::array<float, kBlock> left{};
+      std::array<float, kBlock> right{};
+      double sum = 0.0;
+      int count = 0;
+      for (int b = 0; b < blocks; ++b) {
+        left.fill(0.0f);
+        right.fill(0.0f);
+        target.render(left.data(), right.data(), kBlock);
+        for (float value : left) {
+          sum += static_cast<double>(value) * value;
+          ++count;
+        }
+        for (float value : right) {
+          sum += static_cast<double>(value) * value;
+          ++count;
         }
       }
-    }
-    if (!soundfont.empty() && core.synth_.prepare(48000.0, error)) {
-      ok = core.loadPadTimbreLocked(true, soundfont.string(), error) && ok &&
-           core.drumTimbreLoaded_ && !core.drumWavLoaded_;
-      ok = core.loadPadTimbreLocked(false, soundfont.string(), error) && ok &&
-           core.continuousTimbreLoaded_;
+      return count > 0 ? std::sqrt(sum / count) : 0.0;
+    };
 
-      // Monophonic: a new pad note releases the previous one.
-      core.routePadNoteOn(false, 60, 100);
-      core.routePadNoteOn(false, 62, 100);
-      const bool monophonic = core.activeContinuousNote_ == 62;
-      core.routePadNoteOff(false, 62);
-      core.synth_.allNotesOff();
-      if (!monophonic) {
+    auto samePads = [](const std::vector<stag::PadTimbre>& a,
+                       const std::vector<stag::PadTimbre>& b) {
+      if (a.size() != b.size()) {
+        return false;
+      }
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].note != b[i].note || a[i].path != b[i].path) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    for (int i = 0; i < stag::kDrumPadCount && ok; ++i) {
+      ok = core.installPadTimbreLocked(i, wavs[static_cast<std::size_t>(i)].string(),
+                                      nullptr, true, false, error);
+    }
+    const AppCore::Status padStatus = core.status();
+    if (ok) stage = "status";
+    ok = ok && padStatus.drumPads.size() == static_cast<std::size_t>(stag::kDrumPadCount);
+    for (int i = 0; i < stag::kDrumPadCount && ok; ++i) {
+      ok = padStatus.drumPads[static_cast<std::size_t>(i)].loaded &&
+           padStatus.drumPads[static_cast<std::size_t>(i)].note ==
+               stag::kDrumPadNotes[static_cast<std::size_t>(i)];
+    }
+
+    // A1: each pad renders alone through routePadNoteOn, the other players
+    // stay silent.
+    if (ok) stage = "A1";
+    core.ready_.store(true);
+    for (int i = 0; i < stag::kDrumPadCount && ok; ++i) {
+      auto& pad = core.drumPads_[static_cast<std::size_t>(i)];
+      if (!pad.wav) {
         ok = false;
-        error = "continuous pad is not monophonic";
+        break;
+      }
+      core.routePadNoteOn(true, pad.note, 100);
+      const double energy = renderEnergy(core);
+      core.routePadNoteOff(true, pad.note);
+      pad.wav->allNotesOff();
+      rms(*pad.wav, 8192); // let the release finish
+      ok = ok && energy > 1e-4;
+      for (int j = 0; j < stag::kDrumPadCount; ++j) {
+        if (j == i || !core.drumPads_[static_cast<std::size_t>(j)].wav) {
+          continue;
+        }
+        ok = ok && rms(*core.drumPads_[static_cast<std::size_t>(j)].wav, 256) < 1e-6;
       }
     }
+
+    // A5/A12: reloading one pad replaces only that pad.
+    if (ok) stage = "A5";
+    const std::string kickName = core.drumPads_[0].name;
+    const std::string snareName = core.drumPads_[1].name;
+    const std::string percName = core.drumPads_[5].name;
+    const auto kick2 = temp / "kick-2.wav";
+    writeSineWav(kick2, 180.0f);
+    ok = core.installPadTimbreLocked(0, kick2.string(), nullptr, true, false, error) && ok;
+    ok = ok && core.drumPads_[1].name == snareName && core.drumPads_[5].name == percName;
+    // A5: the untouched Snare and Perc still sound, not only keep their names.
+    for (const int note : {38, 69}) {
+      core.routePadNoteOn(true, note, 100);
+      const double energy = renderEnergy(core);
+      core.routePadNoteOff(true, note);
+      auto& pad = core.drumPads_[static_cast<std::size_t>(stag::drumPadIndex(note))];
+      pad.wav->allNotesOff();
+      rms(*pad.wav, 8192);
+      ok = ok && energy > 1e-4;
+    }
+    // A12: the replacement really sounds and keeps one preset entry.
+    ok = ok && core.drumPads_[0].path == kick2.string() &&
+         core.drumPads_[0].name != kickName;
+    core.routePadNoteOn(true, 36, 100);
+    const double kickEnergy = renderEnergy(core);
+    core.routePadNoteOff(true, 36);
+    core.drumPads_[0].wav->allNotesOff();
+    rms(*core.drumPads_[0].wav, 8192);
+    ok = ok && kickEnergy > 1e-4;
+    int kickEntries = 0;
+    for (const stag::PadTimbre& entry : core.preset_.drumPads) {
+      if (entry.note == 36) {
+        ++kickEntries;
+        ok = ok && entry.path == kick2.string();
+      }
+    }
+    ok = ok && kickEntries == 1 &&
+         core.preset_.drumPads.size() == static_cast<std::size_t>(stag::kDrumPadCount);
+
+    // A7: the saved preset keeps the six timbres and loads in a new core.
+    if (ok) stage = "A7";
+    {
+      stag::PresetRepository repository(core.presets_);
+      const stag::PresetLoadResult loaded = repository.load("main");
+      ok = ok && loaded.status == stag::LoadStatus::Ok &&
+           loaded.preset.drumPadsSpecified &&
+           loaded.preset.drumPads.size() == static_cast<std::size_t>(stag::kDrumPadCount);
+      const auto sortedPads = [](std::vector<stag::PadTimbre> pads) {
+        std::sort(pads.begin(), pads.end(),
+                  [](const stag::PadTimbre& a, const stag::PadTimbre& b) {
+                    return a.note < b.note;
+                  });
+        return pads;
+      };
+      const auto expectedPads = sortedPads(core.preset_.drumPads);
+      const auto savedPads = sortedPads(loaded.preset.drumPads);
+      bool sameSaved = expectedPads.size() == savedPads.size();
+      for (std::size_t i = 0; sameSaved && i < expectedPads.size(); ++i) {
+        sameSaved = expectedPads[i].note == savedPads[i].note &&
+                    expectedPads[i].path == savedPads[i].path;
+      }
+      ok = ok && sameSaved;
+      AppCore second;
+      second.presets_ = core.presets_;
+      second.support_ = temp / "second-support";
+      std::filesystem::create_directories(second.support_, ec);
+      std::string loadError;
+      ok = second.loadInitialState(loadError) && ok &&
+           second.preset_.drumPads.size() == static_cast<std::size_t>(stag::kDrumPadCount);
+      const auto reloadedPads = sortedPads(second.preset_.drumPads);
+      bool sameReloaded = reloadedPads.size() == expectedPads.size();
+      for (std::size_t i = 0; sameReloaded && i < expectedPads.size(); ++i) {
+        sameReloaded = expectedPads[i].note == reloadedPads[i].note &&
+                       expectedPads[i].path == reloadedPads[i].path;
+      }
+      ok = ok && sameReloaded;
+    }
+
+    // A9: an invalid file keeps the previous timbre.
+    if (ok) stage = "A9";
+    const std::string beforeName = core.drumPads_[0].name;
+    const auto pdf = temp / "not-a-timbre.pdf";
+    {
+      std::ofstream out(pdf);
+      out << "x";
+    }
+    ok = !core.installPadTimbreLocked(0, pdf.string(), nullptr, false, false, error) && ok;
+    const auto broken = temp / "broken.wav";
+    {
+      std::ofstream out(broken, std::ios::binary);
+      out << "RIFF0000WAVEjunk";
+    }
+    ok = !core.installPadTimbreLocked(0, broken.string(), nullptr, false, false, error) && ok;
+    ok = ok && core.drumPads_[0].name == beforeName;
+    rms(*core.drumPads_[0].wav, 8192); // flush the release tail of the refused load
+
+    // A13: a pad with no timbre is silent.
+    if (ok) stage = "A13";
+    {
+      AppCore empty;
+      empty.drumPads_[0].note = 36;
+      empty.drumPads_[0].channel = AppCore::kPadChannels[0];
+      empty.ready_.store(true);
+      empty.routePadNoteOn(true, 36, 100);
+      ok = ok && empty.drumPads_[0].wav == nullptr && !empty.drumPads_[0].synthLoaded &&
+           renderEnergy(empty) < 1e-6;
+    }
+
+    // A11: remove mutes the pad, the others still sound.
+    if (ok) stage = "A11";
+    ok = core.removeDrumPadTimbreLocked(46, error) && ok;
+    ok = ok && !core.drumPads_[4].wavLoaded && !core.drumPads_[4].synthLoaded &&
+         core.drumPads_[5].wavLoaded;
+    renderEnergy(core, 512); // let any master tail decay before the silence check
+    core.routePadNoteOn(true, 46, 100);
+    const double removedEnergy = renderEnergy(core);
+    ok = ok && removedEnergy < 1e-6;
+    core.routePadNoteOn(true, 69, 100);
+    const double percEnergy = renderEnergy(core);
+    core.routePadNoteOff(true, 69);
+    core.drumPads_[5].wav->allNotesOff();
+    rms(*core.drumPads_[5].wav, 8192);
+    ok = ok && percEnergy > 1e-4;
+
+    // A15: one volume for every pad; zero silences all players.
+    if (ok) stage = "A15";
+    core.drumVolume_.store(0.0f);
+    core.applyPadVolume(true);
+    for (int i = 0; i < stag::kDrumPadCount && ok; ++i) {
+      auto& pad = core.drumPads_[static_cast<std::size_t>(i)];
+      if (!pad.wav) {
+        continue;
+      }
+      pad.wav->noteOn(pad.note, 1.0f);
+      const double level = rms(*pad.wav, 512);
+      if (level >= 1e-6) {
+        error = "pad " + std::to_string(i) + " ainda soa com volume 0: " +
+                std::to_string(level);
+        ok = false;
+      }
+      pad.wav->allNotesOff();
+      rms(*pad.wav, 8192);
+    }
+    core.drumVolume_.store(1.0f);
+    core.applyPadVolume(true);
+
+    // A2: WAV and SF2 in any pad, in both directions.
+    if (!soundfont.empty() && ok) {
+      if (ok) stage = "A2";
+      ok = core.installPadTimbreLocked(0, soundfont.string(), nullptr, false, false,
+                                      error) &&
+           core.drumPads_[0].synthLoaded && !core.drumPads_[0].wavLoaded;
+      ok = core.installPadTimbreLocked(5, wavs[5].string(), nullptr, false, false, error) &&
+           ok && core.drumPads_[5].wavLoaded && !core.drumPads_[5].synthLoaded;
+      ok = core.installPadTimbreLocked(0, wavs[0].string(), nullptr, false, false, error) &&
+           ok && core.drumPads_[0].wavLoaded && !core.drumPads_[0].synthLoaded;
+      ok = core.installPadTimbreLocked(5, soundfont.string(), nullptr, false, false,
+                                      error) &&
+           ok && core.drumPads_[5].synthLoaded && !core.drumPads_[5].wavLoaded;
+    }
+
+    // Continuous pad: a looping WAV keeps sounding, the SF2 path stays
+    // monophonic.
+    if (ok) {
+      stage = "continuous";
+      const auto continuousPath = temp / "continuous.wav";
+      writeSineWav(continuousPath, 440.0f);
+      stage = "continuous-load";
+      ok = core.loadContinuousTimbreLocked(continuousPath.string(), error) &&
+           core.continuousWavLoaded_ && core.continuousTimbreLoaded_;
+      core.continuousWav_.noteOn(60, 1.0f);
+      stage = "continuous-rms";
+      ok = ok && rms(core.continuousWav_, 96000) > 0.01;
+      core.continuousWav_.allNotesOff();
+      if (!soundfont.empty()) {
+        stage = "continuous-sf2";
+        ok = core.loadContinuousTimbreLocked(soundfont.string(), error) && ok;
+        core.routePadNoteOn(false, 60, 100);
+        core.routePadNoteOn(false, 62, 100);
+        stage = "continuous-mono";
+        ok = ok && core.activeContinuousNote_ == 62;
+        core.routePadNoteOff(false, 62);
+        core.synth_.allNotesOff();
+      }
+    }
+
+    // Limits: the per-pad cap refuses early and keeps the old timbre; the
+    // total cap rolls the new pad and its refs back.
+    if (ok) stage = "limits";
+    if (ok) {
+      AppCore lim;
+      std::string limitError;
+      bool limitOk = lim.synth_.prepare(48000.0, limitError);
+      lim.configureSynthChannels();
+      lim.presets_ = temp / "limit-presets";
+      std::filesystem::create_directories(lim.presets_, ec);
+      lim.preset_.id = "main";
+      // The test WAV decodes to 96000 bytes (12000 frames, two float channels).
+      lim.maxPadBytes_ = 50000;
+      // The real entry point refuses from the header, before the decode.
+      limitOk = limitOk && !lim.loadDrumPadTimbre(36, wavs[0].string(), limitError);
+      limitOk = limitOk && lim.drumPads_[0].path.empty() && lim.padWavRefs_.empty() &&
+                lim.preset_.drumPads.empty();
+      WavPlayer early;
+      limitOk = limitOk && !early.load(wavs[0].string(), limitError, 50000) &&
+                !early.loaded();
+      lim.maxPadBytes_ = AppCore::kMaxPadBytes;
+
+      limitOk = lim.installPadTimbreLocked(0, wavs[0].string(), nullptr, true, true,
+                                           limitError) && limitOk;
+      // Over the cap: refused, and the previous timbre stays installed.
+      lim.maxPadBytes_ = 50000;
+      limitOk = limitOk && !lim.loadDrumPadTimbre(36, wavs[1].string(), limitError) &&
+                lim.drumPads_[0].path == wavs[0].string() && lim.padWavRefs_.size() == 1;
+      lim.maxPadBytes_ = AppCore::kMaxPadBytes;
+      limitOk = lim.installPadTimbreLocked(1, wavs[1].string(), nullptr, true, true,
+                                           limitError) && limitOk;
+      lim.maxPadsBytes_ = 200000; // two pads fit (192000), three do not
+      const auto refsBefore = lim.padWavRefs_;
+      const auto sfRefsBefore = lim.soundfontRefs_;
+      const auto padsBefore = lim.preset_.drumPads;
+      limitOk = !lim.installPadTimbreLocked(2, wavs[2].string(), nullptr, true, true,
+                                            limitError) && limitOk;
+      limitOk = limitOk && lim.drumPads_[2].path.empty() &&
+                lim.padWavRefs_ == refsBefore && lim.soundfontRefs_ == sfRefsBefore &&
+                samePads(lim.preset_.drumPads, padsBefore);
+      lim.maxPadsBytes_ = AppCore::kMaxPadsBytes;
+      ok = limitOk && ok;
+    }
+
+    // A failed preset save rolls back the runtime pad, its refs and preset_.
+    if (ok) stage = "save-rollback";
+    if (ok) {
+      AppCore saved;
+      std::string saveError;
+      bool saveOk = saved.synth_.prepare(48000.0, saveError);
+      saved.configureSynthChannels();
+      saved.presets_ = temp / "rollback-presets";
+      std::filesystem::create_directories(saved.presets_, ec);
+      saved.preset_.id = "main";
+      saveOk = saved.installPadTimbreLocked(0, wavs[0].string(), nullptr, true, false,
+                                            saveError) && saveOk;
+      // A regular file where the preset folder should be makes every save fail.
+      const auto blocked = temp / "blocked-presets";
+      {
+        std::ofstream out(blocked);
+        out << "x";
+      }
+      saved.presets_ = blocked / "presets";
+      const auto refsBefore = saved.padWavRefs_;
+      const auto sfRefsBefore = saved.soundfontRefs_;
+      const auto padsBefore = saved.preset_.drumPads;
+      saveOk = !saved.installPadTimbreLocked(1, wavs[1].string(), nullptr, true, false,
+                                             saveError) && saveOk;
+      saveOk = saveOk && !saveError.empty() && saved.drumPads_[1].path.empty() &&
+               saved.padWavRefs_ == refsBefore && saved.soundfontRefs_ == sfRefsBefore &&
+               samePads(saved.preset_.drumPads, padsBefore);
+      if (!soundfont.empty()) {
+        const auto sfRefs = saved.soundfontRefs_;
+        saveOk = !saved.installPadTimbreLocked(2, soundfont.string(), nullptr, true, false,
+                                               saveError) && saveOk;
+        saveOk = saveOk && saved.soundfontRefs_ == sfRefs &&
+                 saved.drumPads_[2].soundfontId < 0;
+      }
+      ok = saveOk && ok;
+    }
+
+    // A read-only preset refuses load and remove, and nothing changes.
+    if (ok) stage = "read-only";
+    if (ok) {
+      AppCore ro;
+      std::string roError;
+      bool roOk = ro.synth_.prepare(48000.0, roError);
+      ro.configureSynthChannels();
+      ro.presets_ = temp / "ro-presets";
+      std::filesystem::create_directories(ro.presets_, ec);
+      ro.preset_.id = "main";
+      roOk = ro.installPadTimbreLocked(0, wavs[0].string(), nullptr, true, false, roError) &&
+             roOk;
+      ro.presetReadOnly_ = true;
+      const auto refsBefore = ro.padWavRefs_;
+      const auto padsBefore = ro.preset_.drumPads;
+      const std::string pathBefore = ro.drumPads_[0].path;
+      const WavPlayer* playerBefore = ro.drumPads_[0].wav.get();
+      roOk = !ro.loadDrumPadTimbre(36, wavs[1].string(), roError) && roOk;
+      roOk = !ro.removeDrumPadTimbre(36, roError) && roOk;
+      roOk = roOk && ro.drumPads_[0].path == pathBefore &&
+             ro.drumPads_[0].wav.get() == playerBefore && ro.padWavRefs_ == refsBefore &&
+             samePads(ro.preset_.drumPads, padsBefore);
+      ok = roOk && ok;
+    }
+
+    // A8: the legacy global timbre seeds the six pads once, then the preset is
+    // the only source.
+    if (ok) stage = "migration";
+    if (ok) {
+      const auto migrationDir = temp / "migration-presets";
+      std::filesystem::create_directories(migrationDir, ec);
+      {
+        std::ofstream out(migrationDir / "main.json");
+        out << R"({"version":2,"id":"main"})";
+      }
+      AppCore migrated;
+      migrated.presets_ = migrationDir;
+      migrated.support_ = temp / "migration-support";
+      std::filesystem::create_directories(migrated.support_, ec);
+      migrated.settings_.drumTimbrePath = wavs[0].string();
+      std::string migrationError;
+      bool migrationOk = migrated.loadInitialState(migrationError) &&
+                         migrated.preset_.drumPads.size() ==
+                             static_cast<std::size_t>(stag::kDrumPadCount);
+      for (int i = 0; i < stag::kDrumPadCount && migrationOk; ++i) {
+        migrationOk =
+            migrated.preset_.drumPads[static_cast<std::size_t>(i)].note ==
+                stag::kDrumPadNotes[static_cast<std::size_t>(i)] &&
+            migrated.preset_.drumPads[static_cast<std::size_t>(i)].path == wavs[0].string();
+      }
+      stag::PresetRepository repository(migrationDir);
+      const stag::PresetLoadResult savedMigration = repository.load("main");
+      migrationOk = migrationOk && savedMigration.status == stag::LoadStatus::Ok &&
+                    savedMigration.preset.drumPadsSpecified &&
+                    savedMigration.preset.drumPads.size() ==
+                        static_cast<std::size_t>(stag::kDrumPadCount);
+      // Once migrated, settings.drumTimbrePath is not consulted again.
+      AppCore again;
+      again.presets_ = migrationDir;
+      again.support_ = temp / "migration-support-2";
+      std::filesystem::create_directories(again.support_, ec);
+      again.settings_.drumTimbrePath = wavs[1].string();
+      migrationOk = again.loadInitialState(migrationError) && migrationOk &&
+                    again.preset_.drumPads.size() ==
+                        static_cast<std::size_t>(stag::kDrumPadCount) &&
+                    again.preset_.drumPads[0].path == wavs[0].string();
+      // A v3 preset with an explicit empty list is not seeded.
+      const auto emptyDir = temp / "empty-preset";
+      std::filesystem::create_directories(emptyDir, ec);
+      {
+        std::ofstream out(emptyDir / "main.json");
+        out << R"({"version":3,"id":"main","drumPads":[]})";
+      }
+      AppCore emptyPreset;
+      emptyPreset.presets_ = emptyDir;
+      emptyPreset.support_ = temp / "empty-support";
+      std::filesystem::create_directories(emptyPreset.support_, ec);
+      emptyPreset.settings_.drumTimbrePath = wavs[0].string();
+      migrationOk = emptyPreset.loadInitialState(migrationError) && migrationOk &&
+                    emptyPreset.preset_.drumPads.empty();
+      ok = migrationOk && ok;
+    }
+
+    // Shared WAV: replacing or removing one pad keeps the neighbour sounding.
+    if (ok) stage = "shared-wav";
+    if (ok) {
+      AppCore shared;
+      std::string sharedError;
+      bool sharedOk = shared.synth_.prepare(48000.0, sharedError);
+      shared.configureSynthChannels();
+      shared.presets_ = temp / "shared-presets";
+      std::filesystem::create_directories(shared.presets_, ec);
+      shared.preset_.id = "main";
+      shared.ready_.store(true);
+      const auto sharedWav = temp / "shared.wav";
+      writeSineWav(sharedWav, 300.0f, 48000);
+      const auto otherWav = temp / "other.wav";
+      writeSineWav(otherWav, 200.0f);
+      sharedOk = shared.installPadTimbreLocked(0, sharedWav.string(), nullptr, true, false,
+                                              sharedError) && sharedOk;
+      sharedOk = shared.installPadTimbreLocked(1, sharedWav.string(), nullptr, true, false,
+                                              sharedError) && sharedOk;
+      shared.routePadNoteOn(true, 36, 100);
+      shared.routePadNoteOn(true, 38, 100);
+      sharedOk = shared.installPadTimbreLocked(0, otherWav.string(), nullptr, true, false,
+                                              sharedError) && sharedOk;
+      renderEnergy(shared, 24); // a wrongly released neighbour would decay here
+      sharedOk = renderEnergy(shared) > 1e-4 && sharedOk;
+      sharedOk = shared.removeDrumPadTimbreLocked(36, sharedError) && sharedOk;
+      renderEnergy(shared, 8);
+      sharedOk = renderEnergy(shared) > 1e-4 && sharedOk;
+      shared.drumPads_[1].wav->allNotesOff();
+      ok = sharedOk && ok;
+    }
+
+    // Preset load applies the pad caps: only the oversized pad stays empty.
+    if (ok) stage = "preset-limits";
+    if (ok) {
+      AppCore cap;
+      std::string capError;
+      bool capOk = cap.synth_.prepare(48000.0, capError);
+      cap.configureSynthChannels();
+      const auto smallWav = temp / "small.wav";
+      writeSineWav(smallWav, 500.0f, 3000); // 24000 decoded bytes
+      cap.maxPadBytes_ = 50000;
+      cap.preset_.drumPads = {stag::PadTimbre{36, smallWav.string(), {}},
+                              stag::PadTimbre{38, wavs[1].string(), {}},
+                              stag::PadTimbre{39, smallWav.string(), {}}};
+      std::string capLoadError;
+      cap.loadPresetPadTimbres(capLoadError);
+      capOk = capOk && cap.drumPads_[0].wavLoaded && !cap.drumPads_[1].wavLoaded &&
+              cap.drumPads_[2].wavLoaded && !capLoadError.empty();
+      ok = capOk && ok;
+    }
+
     if (ok) {
       std::printf("PASS pad timbres\n");
     } else {
-      std::printf("FAIL pad timbres: %s\n", error.c_str());
+      std::printf("FAIL pad timbres [%s]: %s\n", stage, error.c_str());
       ++failures;
     }
   }
@@ -1960,8 +2800,7 @@ int AppCore::runSelfTest() {
       core.layerCount_ = 1;
       core.layers_[0].channel = 0;
       ok = core.loadLayerTimbre(0, soundfont.string(), error) &&
-           !core.drumTimbreLoaded_ && !core.drumWavLoaded_ &&
-           core.drumSoundfontId_ < 0;
+           !core.drumPads_[0].synthLoaded && core.drumPads_[0].soundfontId < 0;
     }
 
     FluidEngine synth;

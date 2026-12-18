@@ -56,6 +56,38 @@ body {
   animation: pad-sustain 1.4s ease-in-out infinite;
 }
 
+/* long press on a drumpad: a 3 s ring fills before the menu opens */
+@keyframes pad-longpress {
+  from {
+    box-shadow: inset 0 0 0 2px rgb(245 181 68 / 0.85);
+  }
+  to {
+    box-shadow: inset 0 0 0 2px rgb(245 181 68 / 0.85);
+    background: rgb(245 181 68 / 0.18);
+  }
+}
+.pad-longpress {
+  animation: pad-longpress 3s linear forwards;
+}
+
+/* the pad menu button: small on desktop, 44 px and always visible on touch */
+.pad-menu-button {
+  width: 1.5rem;
+  height: 1.5rem;
+  opacity: 0;
+}
+.group:hover .pad-menu-button,
+.group:focus-within .pad-menu-button {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .pad-menu-button {
+    width: 2.75rem;
+    height: 2.75rem;
+    opacity: 1;
+  }
+}
+
 /* no text selection while dragging a fader or knob */
 .no-select {
   user-select: none;

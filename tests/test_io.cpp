@@ -4,6 +4,7 @@
 #include <sstream>
 
 #include "harness.hpp"
+#include "core/DrumPads.hpp"
 #include "io/Json.hpp"
 #include "io/MidiFile.hpp"
 #include "io/Migrations.hpp"
@@ -142,6 +143,89 @@ void testMigrations() {
   CHECK(!migrateToCurrent(future.get(), error));
   CHECK(error.find("future") != std::string::npos);
   CHECK(documentVersion(future.get()) == 99);
+
+  // v2 -> v3 only bumps the version: drumPads stays absent so AppCore can seed
+  // it once from the legacy global timbre.
+  json::Owned v2(json_tokener_parse("{\"version\":2,\"name\":\"v2\"}"));
+  CHECK(migrateToCurrent(v2.get(), error));
+  CHECK(documentVersion(v2.get()) == 3);
+  CHECK(!json::has(v2.get(), "drumPads"));
+  Preset seeded;
+  std::vector<std::string> seedWarnings;
+  CHECK(presetFromJson(v2.get(), seeded, seedWarnings));
+  CHECK(!seeded.drumPadsSpecified);
+}
+
+void testDrumPads() {
+  begin("DrumPads: fixed notes and preset JSON");
+  CHECK(kDrumPadNotes.size() == static_cast<std::size_t>(kDrumPadCount));
+  CHECK(drumPadIndex(36) == 0);
+  CHECK(drumPadIndex(38) == 1);
+  CHECK(drumPadIndex(39) == 2);
+  CHECK(drumPadIndex(42) == 3);
+  CHECK(drumPadIndex(46) == 4);
+  CHECK(drumPadIndex(69) == 5);
+  CHECK(drumPadIndex(37) == -1);
+  CHECK(std::string(drumPadName(69)) == "Perc");
+  CHECK(std::string(drumPadName(37)) == "Pad");
+
+  Preset preset;
+  preset.drumPads.push_back(PadTimbre{36, "/tmp/kick.wav", {{"futurePad", "true"}}});
+  preset.drumPads.push_back(PadTimbre{38, "/tmp/snare.sf2", {}});
+  preset.drumPadsSpecified = true;
+  json::Owned root(presetToJson(preset));
+  CHECK(json::has(root.get(), "drumPads"));
+  std::vector<std::string> warnings;
+  Preset loaded;
+  CHECK(presetFromJson(root.get(), loaded, warnings));
+  CHECK(warnings.empty());
+  CHECK(loaded.drumPadsSpecified);
+  CHECK(loaded.drumPads.size() == 2);
+  CHECK(loaded.drumPads[0].note == 36);
+  CHECK(loaded.drumPads[0].path == "/tmp/kick.wav");
+  CHECK(loaded.drumPads[0].extras.size() == 1);
+  CHECK(loaded.drumPads[1].note == 38);
+
+  // Absent key: unspecified, so the migration may seed. Explicit []: specified.
+  json::Owned old(json_tokener_parse("{\"version\":2}"));
+  Preset oldPreset;
+  CHECK(presetFromJson(old.get(), oldPreset, warnings));
+  CHECK(!oldPreset.drumPadsSpecified);
+  json::Owned empty(json_tokener_parse("{\"version\":3,\"drumPads\":[]}"));
+  Preset emptyPreset;
+  CHECK(presetFromJson(empty.get(), emptyPreset, warnings));
+  CHECK(emptyPreset.drumPadsSpecified);
+  CHECK(emptyPreset.drumPads.empty());
+
+  // Invalid notes and empty paths are dropped; a duplicate keeps the last one.
+  json::Owned messy(json_tokener_parse(
+      "{\"version\":3,\"drumPads\":[{\"note\":36,\"path\":\"a.wav\"},"
+      "{\"note\":36,\"path\":\"b.wav\"},{\"note\":37,\"path\":\"c.wav\"},"
+      "{\"note\":38,\"path\":\"\"}]}"));
+  Preset messyPreset;
+  std::vector<std::string> messyWarnings;
+  CHECK(presetFromJson(messy.get(), messyPreset, messyWarnings));
+  CHECK(messyPreset.drumPads.size() == 1);
+  CHECK(messyPreset.drumPads[0].path == "b.wav");
+  CHECK(messyWarnings.size() >= 3);
+
+  // Never more than six pads: a seventh entry can only repeat a note.
+  std::string many = "{\"version\":3,\"drumPads\":[";
+  const int cycle[kDrumPadCount + 1] = {36, 38, 39, 42, 46, 69, 36};
+  for (int i = 0; i < kDrumPadCount + 1; ++i) {
+    if (i > 0) {
+      many += ",";
+    }
+    many += "{\"note\":" + std::to_string(cycle[i]) + ",\"path\":\"p" +
+            std::to_string(i) + ".wav\"}";
+  }
+  many += "]}";
+  json::Owned manyRoot(json_tokener_parse(many.c_str()));
+  Preset manyPreset;
+  std::vector<std::string> manyWarnings;
+  CHECK(presetFromJson(manyRoot.get(), manyPreset, manyWarnings));
+  CHECK(manyPreset.drumPads.size() == static_cast<std::size_t>(kDrumPadCount));
+  CHECK(!manyWarnings.empty());
 }
 
 void testRepository() {
@@ -410,6 +494,7 @@ void testMidiFile() {
 void runIoTests() {
   testPresetJson();
   testMigrations();
+  testDrumPads();
   testRepository();
   testSetlistJson();
   testSetlistRepository();
