@@ -1,0 +1,60 @@
+name: DMG (PR)
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+# Build de teste do PR: cancela o anterior do mesmo PR para não gastar dois runners.
+concurrency:
+  group: dmg-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    if: contains(github.event.pull_request.labels.*.name, 'build/dmg')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Conferir runner arm64
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(brew --prefix)" = /opt/homebrew
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Dependências do build
+        run: brew install fluid-synth json-c pkg-config
+
+      - name: Dependências da UI
+        working-directory: ui
+        run: npm ci
+
+      - name: Gerar DMG
+        run: scripts/package-dmg.sh
+
+      - name: Guardar DMG como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: stag-easy-dmg-pr-${{ github.event.pull_request.number }}
+          path: build/StagEasy-*-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Resumo
+        run: |
+          {
+            echo "### DMG do PR"
+            echo "- commit: \`${{ github.event.pull_request.head.sha }}\`"
+            echo "- artefato: \`stag-easy-dmg-pr-${{ github.event.pull_request.number }}\`"
+            echo "- build de teste, sem release"
+          } >> "$GITHUB_STEP_SUMMARY"
