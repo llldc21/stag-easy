@@ -42,6 +42,13 @@ std::size_t sceneCount(const SetlistEntry& entry);
 // unchanged on failure.
 bool appendSong(Setlist& list, SetlistEntry song, std::string& error);
 
+// The preset used when a setlist entry has no presetId.
+inline constexpr const char* kDefaultPresetId = "main";
+
+// Preset id an entry points to; an empty entry loads the default preset.
+std::string presetIdFor(const SetlistEntry& entry);
+bool entryNeedsPresetId(const SetlistEntry& entry);
+
 // Ordered setlist with circular next/prev, driven by buttons or a learned CC.
 class SetlistService {
 public:

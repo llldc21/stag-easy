@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { makeGlobalPlugins, makeLayers, pluginsFromNative, preset, setlist, status } from '../data.js'
-import { native, nativeAvailable, useNativeLevels, useNativeStatus } from '../native.js'
+import { native, nativeAvailable, useNativeLevels, useNativeSetlist, useNativeStatus } from '../native.js'
 import ImportPanel from '../ImportPanel.jsx'
 import {
   EngineBadge,
@@ -110,9 +110,14 @@ const PARAMS = [
 
 const channelLabel = (channel) => (channel < 0 ? 'Omni' : channel + 1)
 
-function TopBar({ active, onPrev, onNext, onImport }) {
-  const current = setlist[active]
+function TopBar({ active, onPrev, onNext, onImport, snapshot }) {
   const live = useNativeStatus()
+  const entries = snapshot?.entries?.length ? snapshot.entries : setlist
+  const index = snapshot?.entries?.length
+    ? Math.min(snapshot.index ?? 0, entries.length - 1)
+    : active % entries.length
+  const current = entries[index]
+  const presetName = live.preset || preset.name
   return (
     <header className="flex h-14 shrink-0 items-center gap-5 border-b border-white/8 bg-[#0d1014] px-4">
       <div className="flex items-center gap-2.5">
@@ -136,9 +141,19 @@ function TopBar({ active, onPrev, onNext, onImport }) {
           ‹
         </button>
         <div className="min-w-0">
-          <div className="truncate text-[13px] font-medium">{current.name}</div>
+          <div className="flex items-center gap-1.5 truncate text-[13px] font-medium">
+            <span className="truncate">{presetName}</span>
+            {live.dirty && (
+              <span
+                title="Alterações não salvas"
+                aria-label="Alterações não salvas"
+                className="size-1.5 shrink-0 rounded-full bg-[#f5b544]"
+              />
+            )}
+          </div>
           <div className="truncate font-mono text-[9px] text-white/35">
-            {preset.bank} · {current.key} · {preset.bpm} BPM
+            {current.name} · {preset.bank} · {current.key} · {preset.bpm} BPM
+            {snapshot?.message ? ` · ${snapshot.message}` : ''}
           </div>
         </div>
         <button
@@ -874,9 +889,13 @@ function AuSlots({ slots }) {
 }
 
 function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbre, auSlots }) {
+  const live = useNativeStatus()
   const [master, setMaster] = useState(80)
   const [lowCut, setLowCut] = useState(0)
   const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    if (live.dirty) setSaved(false)
+  }, [live.dirty])
   if (!layer) return null
   const db = master > 0 ? (20 * Math.log10(master / 100)).toFixed(1) : '-∞'
 
@@ -965,7 +984,7 @@ function Inspector({ layer, plugins, onPluginsChange, onOpenDetails, onLoadTimbr
               }}
               className="rounded-md bg-[#f5b544] px-3 py-1.5 text-[10px] font-semibold text-black outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white/60"
             >
-              {saved ? 'Preset salvo ✓' : 'Salvar preset'}
+              {saved && !live.dirty ? 'Preset salvo ✓' : 'Salvar preset'}
             </button>
             <span className="text-center font-mono text-[8px] text-white/20">⌘S · ⇧⌘S</span>
           </div>
@@ -1186,6 +1205,7 @@ function LayerDetail({ layer, onChange, onClose }) {
 
 export default function Rack() {
   const live = useNativeStatus()
+  const setlistLive = useNativeSetlist()
   const [layers, setLayers] = useState(makeLayers)
   const [plugins, setPlugins] = useState(makeGlobalPlugins)
   const [auSlots, setAuSlots] = useState([])
@@ -1302,8 +1322,15 @@ export default function Rack() {
     <div className="flex h-screen min-h-[640px] flex-col bg-[#0b0d10] text-white/90">
       <TopBar
         active={activeSet}
-        onPrev={() => setActiveSet((i) => (i - 1 + setlist.length) % setlist.length)}
-        onNext={() => setActiveSet((i) => (i + 1) % setlist.length)}
+        snapshot={setlistLive}
+        onPrev={() => {
+          if (setlistLive?.entries?.length && nativeAvailable) native.setlistPrev()
+          else setActiveSet((i) => (i - 1 + setlist.length) % setlist.length)
+        }}
+        onNext={() => {
+          if (setlistLive?.entries?.length && nativeAvailable) native.setlistNext()
+          else setActiveSet((i) => (i + 1) % setlist.length)
+        }}
         onImport={() => setImportOpen(true)}
       />
       <div className="grid min-h-0 flex-1 grid-cols-[210px_minmax(0,1fr)_260px]">

@@ -73,6 +73,7 @@ const FALLBACK = {
   drumVolume: 1,
   continuousVolume: 1,
   lowCut: 0,
+  dirty: false,
 }
 
 let currentStatus = FALLBACK

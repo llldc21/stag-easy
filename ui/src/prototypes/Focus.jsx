@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { preset, setlist as mockSetlist, status } from '../data.js'
-import { native, nativeAvailable, useNativeSetlist } from '../native.js'
+import { native, nativeAvailable, useNativeSetlist, useNativeStatus } from '../native.js'
 
 const MOCK_SONGS = mockSetlist.map((song) => ({
   name: song.name,
@@ -11,6 +11,7 @@ const MOCK_SONGS = mockSetlist.map((song) => ({
 
 export default function Focus() {
   const snapshot = useNativeSetlist()
+  const nativeStatus = useNativeStatus()
   const [localIndex, setLocalIndex] = useState(0)
   const [sceneIndex, setSceneIndex] = useState(0)
 
@@ -116,6 +117,8 @@ export default function Focus() {
             {song?.name}
           </h1>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-[12px] text-white/35">
+            <span>{nativeStatus.preset || preset.name}</span>
+            <span className="size-1 rounded-full bg-white/20" />
             <span>{preset.bank}</span>
             <span className="size-1 rounded-full bg-white/20" />
             <span>tom {song?.key || '—'}</span>

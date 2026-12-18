@@ -5,6 +5,7 @@
 
 #include "harness.hpp"
 #include "core/DrumPads.hpp"
+#include "core/SetlistService.hpp"
 #include "io/Json.hpp"
 #include "io/MidiFile.hpp"
 #include "io/Migrations.hpp"
@@ -462,8 +463,50 @@ bool containsBytes(const std::string& data, std::initializer_list<unsigned char>
   return data.find(bytes) != std::string::npos;
 }
 
-void testMidiFile() {
-  begin("MIDI file: header, tempo and delta ticks");
+void testPresetRuntimeHelpers() {
+  begin("Preset runtime: entry preset id, dirty rule and save target");
+
+  SetlistEntry entry;
+  CHECK(entryNeedsPresetId(entry));
+  CHECK(presetIdFor(entry) == "main");
+  entry.presetId = "song-a";
+  CHECK(!entryNeedsPresetId(entry));
+  CHECK(presetIdFor(entry) == "song-a");
+
+  Preset saved = samplePreset();
+  Preset current = saved;
+  CHECK(!presetNeedsSave(saved, current));
+  current.masterVolume = 0.1f;
+  CHECK(!presetNeedsSave(saved, current)); // volume does not count
+  current.plugins.push_back(PluginState{"extra", "Extra", true, {}, ""});
+  CHECK(!presetNeedsSave(saved, current)); // effect count does not count
+  current.plugins[0].params[0] = 0.1f;
+  CHECK(presetNeedsSave(saved, current)); // an effect parameter does
+  current = saved;
+  current.layers[0].pan = 0.25f;
+  CHECK(presetNeedsSave(saved, current));
+  current = saved;
+  current.drumPads.push_back(PadTimbre{36, "Samples/kick.wav", {}});
+  CHECK(presetNeedsSave(saved, current));
+  current = saved;
+  current.masterReverb = 0.9f;
+  CHECK(presetNeedsSave(saved, current));
+
+  const std::filesystem::path dir = tempDir("preset-target");
+  PresetRepository repository(dir);
+  Preset target = samplePreset();
+  target.id = "song-a";
+  std::string error;
+  CHECK(repository.save(target, error));
+  CHECK(std::filesystem::exists(repository.pathFor("song-a")));
+  CHECK(!std::filesystem::exists(repository.pathFor("main")));
+  const PresetLoadResult loaded = repository.load("song-a");
+  CHECK(loaded.status == LoadStatus::Ok);
+  CHECK(loaded.preset.id == "song-a");
+  std::filesystem::remove_all(dir);
+}
+
+void testMidiFile() {  begin("MIDI file: header, tempo and delta ticks");
   const std::filesystem::path dir = tempDir("midi");
   std::vector<MidiEvent> events;
   events.push_back({0, 0x90, 60, 100});
@@ -499,6 +542,7 @@ void runIoTests() {
   testSetlistJson();
   testSetlistRepository();
   testSettings();
+  testPresetRuntimeHelpers();
   testMidiFile();
 }
 

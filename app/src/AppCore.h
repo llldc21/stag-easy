@@ -115,6 +115,7 @@ public:
     float drumVolume = 1.0f;
     float continuousVolume = 1.0f;
     float lowCut = 0.0f;
+    bool dirty = false;
   };
 
   AppCore();
@@ -151,6 +152,9 @@ public:
   bool addLayer(std::string& error);
   bool removeLayer(int index, std::string& error);
   bool savePreset(std::string& error);
+  // Saves into the active setlist entry's preset. An entry without a presetId
+  // gets a new id, written to the entry, before the preset is overwritten.
+  bool saveActivePreset(std::string& error);
   bool saveSettings();
   // Hosted AU inserts. Structural changes stop and reopen the audio stream.
   bool addAu(const std::string& id, std::string& error);
@@ -184,15 +188,26 @@ public:
     std::size_t index = 0;
     std::uint64_t revision = 0;
     bool readOnly = false;
+    std::string message;
     stag::Setlist setlist;
+  };
+
+  // Result of a setlist move. NeedsDecision means the current preset has
+  // unsaved changes and the caller must ask Salvar/Descartar/Cancelar.
+  enum class SetlistMove { Applied, NeedsDecision, Unchanged, Failed };
+  struct SetlistMoveResult {
+    SetlistMove state = SetlistMove::Unchanged;
+    std::string message;
   };
 
   ChartPreview previewChart(const std::string& text, const std::string& fileName) const;
   ChartImport importChart(const std::string& text, const std::string& fileName);
   SetlistSnapshot setlistSnapshot() const;
-  bool setlistNext();
-  bool setlistPrev();
-  bool setlistGoTo(std::size_t index);
+  SetlistMoveResult setlistNext(bool discardChanges = false);
+  SetlistMoveResult setlistPrev(bool discardChanges = false);
+  SetlistMoveResult setlistGoTo(std::size_t index, bool discardChanges = false);
+  // True when preset_ has content changes since the last load or save.
+  bool presetDirty() const;
 
   // Main thread: collects a finished take and writes the MIDI file.
   bool takeFinishedRecording(std::string& path, std::string& error);
@@ -290,6 +305,16 @@ private:
                               std::shared_ptr<WavPlayer> decoded, bool persist,
                               bool enforceLimits, std::string& error);
   void loadPresetPadTimbres(std::string& error);
+  // Stops every voice and releases layers, pads and AUs. Audio must be stopped.
+  void releaseAllRuntimeLocked();
+  // Rebuilds the AU inserts from preset_.plugins. Audio must be stopped.
+  bool reloadAuSlotsLocked(std::string& error);
+  // Applies a whole preset to the running core. Audio must be stopped.
+  bool applyPresetLocked(const stag::Preset& preset, bool readOnly, std::string& error);
+  // Loads id from disk and applies it, with a short fade around the switch.
+  bool switchPreset(const std::string& id, std::string& error);
+  SetlistMoveResult moveSetlist(std::size_t target, bool discardChanges);
+  std::string newPresetId(const std::string& name) const;
   bool removeDrumPadTimbreLocked(int note, std::string& error);
   void releasePadResources(PadRuntime& pad);
   bool acquireSoundfont(const std::string& path, int& id, std::string& error);
@@ -327,6 +352,8 @@ private:
   std::array<LayerRuntime, stag::kMaxLayers> layers_{};
   int layerCount_ = 0;
   stag::Preset preset_;
+  // Last preset loaded from or written to disk, for the unsaved-changes check.
+  stag::Preset savedPreset_;
   bool presetReadOnly_ = false;
   std::map<std::string, int> soundfonts_;
   std::map<int, std::size_t> soundfontRefs_;
@@ -384,6 +411,9 @@ private:
   std::atomic<std::uint32_t> recordReadyCount_{0};
   std::atomic<bool> recordDone_{false};
   std::atomic<std::uint64_t> layersRevision_{1};
+  // Short fade around a preset switch: 0 is silent, 1 is full volume.
+  std::atomic<float> fadeTarget_{1.0f};
+  float fadeGain_ = 1.0f;
   mutable std::mutex recordMutex_;
   std::string lastRecording_;
 

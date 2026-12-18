@@ -93,4 +93,8 @@ json_object* presetToJson(const Preset& preset);
 // Returns false only when root is not a JSON object.
 bool presetFromJson(json_object* root, Preset& out, std::vector<std::string>& warnings);
 
+// Whether current has content changes worth saving against saved. Volume
+// (masterVolume) and the number of effects do not count, by owner decision.
+bool presetNeedsSave(const Preset& saved, const Preset& current);
+
 } // namespace stag
