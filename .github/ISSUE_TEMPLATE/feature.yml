@@ -1,0 +1,64 @@
+name: Feature
+description: Nova funcionalidade ou melhoria
+title: "[feat] "
+labels: ["tipo/feature", "estado/refinando"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Preencha o necessário. O Orquestrador refina a ideia antes de qualquer código.
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema ou necessidade
+      description: Que dor isso resolve? Quem sente?
+    validations:
+      required: true
+  - type: textarea
+    id: resultado
+    attributes:
+      label: Resultado esperado
+      description: O que deve funcionar quando estiver pronto?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área principal
+      options:
+        - Core
+        - UI
+        - Áudio
+        - MIDI
+        - Empacotamento
+        - Documentação
+        - Outro
+    validations:
+      required: true
+  - type: textarea
+    id: criterios
+    attributes:
+      label: Critérios de aceite
+      description: Como saber que terminou? Liste itens verificáveis.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: dropdown
+    id: dmg
+    attributes:
+      label: Impacto no DMG
+      options:
+        - Exige novo DMG
+        - Só código e testes
+        - Só documentação
+    validations:
+      required: true
+  - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto, referências e riscos
+      description: Links, prints, decisões anteriores, dúvidas em aberto.
+    validations:
+      required: false

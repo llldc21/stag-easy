@@ -1,0 +1,54 @@
+name: Bug
+description: Defeito ou comportamento incorreto
+title: "[bug] "
+labels: ["tipo/bug", "estado/refinando"]
+body:
+  - type: input
+    id: versao
+    attributes:
+      label: Versão ou DMG
+      description: Versão do app, tag ou data do DMG.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Comportamento esperado
+    validations:
+      required: true
+  - type: textarea
+    id: obtido
+    attributes:
+      label: Comportamento atual
+    validations:
+      required: true
+  - type: textarea
+    id: evidencias
+    attributes:
+      label: Evidências
+      description: Logs, prints, gravação ou mensagem de erro.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área principal
+      options:
+        - Core
+        - UI
+        - Áudio
+        - MIDI
+        - Empacotamento
+        - Documentação
+        - Outro
+    validations:
+      required: true
