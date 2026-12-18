@@ -1,0 +1,71 @@
+name: Aprovações
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  approve:
+    if: >-
+      !github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/aprovar')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const commenter = context.payload.comment.user.login;
+            const body = context.payload.comment.body.trim().toLowerCase();
+
+            if (commenter.toLowerCase() !== owner.toLowerCase()) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number,
+                body: `Apenas @${owner} pode aprovar. Comando ignorado.`
+              });
+              return;
+            }
+
+            const commands = {
+              '/aprovar refinamento': 'aprovado/refinamento',
+              '/aprovar plano': 'aprovado/plano'
+            };
+            const label = commands[body];
+            if (!label) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number,
+                body: 'Comando desconhecido. Use `/aprovar refinamento` ou `/aprovar plano`.'
+              });
+              return;
+            }
+
+            const issue = await github.rest.issues.get({ owner, repo, issue_number });
+            const labels = issue.data.labels.map(l => typeof l === 'string' ? l : l.name);
+
+            if (label === 'aprovado/plano' && !labels.includes('aprovado/refinamento')) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number,
+                body: 'Falta `aprovado/refinamento` antes de aprovar o plano.'
+              });
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner, repo, issue_number, labels: [label]
+            });
+            try {
+              await github.rest.issues.removeLabel({
+                owner, repo, issue_number, name: 'estado/aguardando-aprovacao'
+              });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+            }
+            await github.rest.issues.createComment({
+              owner, repo, issue_number,
+              body: `Aprovado: \`${label}\` por @${commenter}.`
+            });
