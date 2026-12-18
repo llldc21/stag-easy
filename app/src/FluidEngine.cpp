@@ -58,6 +58,27 @@ bool FluidEngine::loadSoundfont(const std::string& path, int& soundfontId, std::
   return true;
 }
 
+bool FluidEngine::unloadSoundfont(int soundfontId, std::string& error) {
+  if (synth_ == nullptr || soundfontId < 0) {
+    error = "no soundfont loaded";
+    return false;
+  }
+  if (fluid_synth_sfunload(synth_, soundfontId, 0) != FLUID_OK) {
+    error = "cannot unload soundfont " + std::to_string(soundfontId);
+    return false;
+  }
+  return true;
+}
+
+bool FluidEngine::setChannelType(int channel, bool drum) {
+  if (synth_ == nullptr) {
+    return false;
+  }
+  return fluid_synth_set_channel_type(
+             synth_, channel, drum ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC) ==
+         FLUID_OK;
+}
+
 bool FluidEngine::selectProgram(int channel, int soundfontId, int bank, int program,
                                 std::string* presetName, std::string& error) {
   if (synth_ == nullptr || soundfontId < 0) {

@@ -20,7 +20,8 @@ std::uint16_t readU16(const unsigned char* p) {
 
 } // namespace
 
-bool WavPlayer::load(const std::string& path, std::string& error) {
+bool WavPlayer::load(const std::string& path, std::string& error,
+                     std::size_t maxMemoryBytes) {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
     error = "cannot open " + path;
@@ -68,6 +69,13 @@ bool WavPlayer::load(const std::string& path, std::string& error) {
     return false;
   }
   const std::size_t frames = dataSize / static_cast<std::size_t>(frameBytes);
+  // Both channels are kept as float, so this is the exact decoded size.
+  const std::size_t memoryBytes = frames * 2u * sizeof(float);
+  if (maxMemoryBytes > 0 && memoryBytes > maxMemoryBytes) {
+    error = "WAV too large: " + std::to_string(memoryBytes) + " bytes (limit " +
+            std::to_string(maxMemoryBytes) + ")";
+    return false;
+  }
   left_.assign(frames, 0.0f);
   right_.assign(frames, 0.0f);
 

@@ -270,8 +270,247 @@ function PadVolume({ label, value, onChange, color, inputRef }) {
   )
 }
 
+function DrumPad({ label, note, timbre, onHit }) {
+  const [flash, setFlash] = useState(0)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [pressing, setPressing] = useState(false)
+  const buttonRef = useRef(null)
+  const menuRef = useRef(null)
+  const timer = useRef(null)
+  const origin = useRef(null)
+  const touchHit = useRef(false)
+  const touchPress = useRef(false)
+
+  const clearPress = () => {
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+    origin.current = null
+    setPressing(false)
+  }
+
+  const closeMenu = (focus = true) => {
+    setMenuOpen(false)
+    if (focus) requestAnimationFrame(() => buttonRef.current?.focus())
+  }
+
+  const openMenu = () => {
+    clearPress()
+    setMenuOpen(true)
+    navigator.vibrate?.(10)
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return
+    menuRef.current?.querySelector('[role="menuitem"]:not([disabled])')?.focus()
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointer = (event) => {
+      if (menuRef.current?.contains(event.target)) return
+      if (buttonRef.current?.contains(event.target)) return
+      closeMenu(false)
+    }
+    document.addEventListener('pointerdown', onPointer)
+    return () => document.removeEventListener('pointerdown', onPointer)
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (!pressing) return
+    const cancel = () => clearPress()
+    window.addEventListener('scroll', cancel, true)
+    document.addEventListener('visibilitychange', cancel)
+    return () => {
+      window.removeEventListener('scroll', cancel, true)
+      document.removeEventListener('visibilitychange', cancel)
+    }
+  }, [pressing])
+
+  const hit = () => {
+    setFlash((value) => value + 1)
+    onHit()
+  }
+
+  const onPointerDown = (event) => {
+    if (event.pointerType === 'mouse') {
+      touchPress.current = false
+      return
+    }
+    touchPress.current = true
+    touchHit.current = true
+    hit()
+    origin.current = { x: event.clientX, y: event.clientY }
+    setPressing(true)
+    // 3 s hold opens the same menu as the right click.
+    timer.current = setTimeout(() => {
+      timer.current = null
+      setPressing(false)
+      setMenuOpen(true)
+      navigator.vibrate?.(10)
+    }, 3000)
+  }
+
+  const onPointerMove = (event) => {
+    if (!origin.current) return
+    if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) {
+      clearPress()
+    }
+  }
+
+  const onClick = () => {
+    // A touch already played on pointerdown; the click after it is a duplicate.
+    if (touchHit.current) {
+      touchHit.current = false
+      return
+    }
+    hit()
+  }
+
+  const onKeyDown = (event) => {
+    if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') {
+      event.preventDefault()
+      openMenu()
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      hit()
+    }
+  }
+
+  const onMenuKeyDown = (event) => {
+    const items = [...(menuRef.current?.querySelectorAll('[role="menuitem"]:not([disabled])') ?? [])]
+    if (items.length === 0) return
+    const index = items.indexOf(document.activeElement)
+    const focusAt = (i) => items[(i + items.length) % items.length].focus()
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeMenu()
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      focusAt(index + 1)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      focusAt(index - 1)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      focusAt(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      focusAt(items.length - 1)
+    } else if (event.key === 'Tab') {
+      event.preventDefault()
+      focusAt(index + (event.shiftKey ? -1 : 1))
+    }
+  }
+
+  const loaded = Boolean(timbre?.loaded)
+  const name = timbre?.name ?? ''
+  const stateLabel = loaded ? `timbre ${name}` : 'sem timbre'
+  return (
+    <div className="group relative min-w-0">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onClick}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={clearPress}
+        onPointerCancel={clearPress}
+        onPointerLeave={clearPress}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          // A touch long press fires contextmenu early: the 3 s timer owns the
+          // menu there. A mouse right click opens it at once.
+          if (touchPress.current) return
+          openMenu()
+        }}
+        onKeyDown={onKeyDown}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-label={`Pad ${label}, nota ${note}, ${stateLabel}`}
+        className={`${PAD_BASE} aspect-square w-full touch-none select-none [-webkit-touch-callout:none] active:border-[#f5b544]/50 active:from-[#f5b544]/25`}
+      >
+        <span
+          key={flash}
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 rounded-md bg-[#f5b544] ${
+            flash ? 'pad-flash' : 'opacity-0'
+          }`}
+        />
+        {pressing && (
+          <span
+            aria-hidden="true"
+            className="pad-longpress pointer-events-none absolute inset-0 rounded-md"
+          />
+        )}
+        <span className="relative truncate text-[10px] font-medium text-white/70">{label}</span>
+        <span className="relative flex items-center justify-between font-mono text-[8px] text-white/25">
+          <span>{note}</span>
+          <span
+            title={loaded ? `Timbre: ${name}` : 'Sem timbre'}
+            aria-label={loaded ? `Timbre ${name}` : 'Sem timbre'}
+            className={
+              loaded
+                ? 'max-w-10 truncate rounded bg-[#f5b544]/20 px-1 text-[#f5b544]'
+                : 'rounded border border-dashed border-white/25 px-1 text-white/40'
+            }
+          >
+            {loaded ? (name[0]?.toUpperCase() ?? '•') : '+'}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-label={`Opções do pad ${label}`}
+        onClick={() => (menuOpen ? closeMenu() : openMenu())}
+        className="pad-menu-button absolute top-1 right-1 z-20 grid place-items-center rounded border border-white/10 bg-[#0d1014]/90 font-mono text-[10px] text-white/50 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+      >
+        ⋯
+      </button>
+      {menuOpen && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={`Opções do pad ${label}`}
+          onKeyDown={onMenuKeyDown}
+          className="absolute inset-x-0 top-full z-40 mt-1 min-w-40 rounded-md border border-white/12 bg-[#0d1014] p-1 shadow-[0_12px_40px_rgba(0,0,0,.6)]"
+        >
+          <p className="truncate px-2 py-1 font-mono text-[8px] tracking-wider text-white/35 uppercase">
+            {loaded ? name : 'Sem timbre'}
+          </p>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              native.loadPadTimbre(note)
+              closeMenu(false)
+            }}
+            className="w-full rounded px-2 py-1.5 text-left text-[10px] text-white/70 outline-none hover:bg-white/5 focus-visible:bg-white/10"
+          >
+            Carregar timbre…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!loaded}
+            onClick={() => {
+              native.removePadTimbre(note)
+              closeMenu(false)
+            }}
+            className="w-full rounded px-2 py-1.5 text-left text-[10px] text-white/70 outline-none hover:bg-white/5 focus-visible:bg-white/10 disabled:cursor-not-allowed disabled:text-white/20"
+          >
+            Remover timbre
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Drumpad() {
-  const [hits, setHits] = useState(() => PADS.map(() => 0))
   const [activePad, setActivePad] = useState(null)
   const live = useNativeStatus()
   const [drumVolume, setDrumVolume] = useState(() => Math.round((live.drumVolume ?? 1) * 100))
@@ -280,7 +519,7 @@ function Drumpad() {
   )
   const drumVolumeRef = useRef(null)
   const continuousVolumeRef = useRef(null)
-  const hit = (i) => setHits((h) => h.map((n, j) => (j === i ? n + 1 : n)))
+  const padTimbres = live.drumPads ?? []
 
   // The engine owns the saved value. Do not fight the user while a slider has focus.
   useEffect(() => {
@@ -317,14 +556,7 @@ function Drumpad() {
     <aside className="flex min-h-0 flex-col border-r border-white/8 bg-[#0a0c0f]">
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
         <h2 className="font-mono text-[10px] tracking-[0.14em] text-white/40">DRUMPAD</h2>
-        <button
-          type="button"
-          onClick={() => native.loadPadTimbre('drum')}
-          title="Carregar timbre do drumpad"
-          className="max-w-24 truncate rounded border border-white/12 px-1.5 py-0.5 font-mono text-[8px] text-white/40 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
-        >
-          {live.drumTimbre || 'kit padrão'} · carregar
-        </button>
+        <span className="font-mono text-[8px] text-white/30">VOL {drumVolume}%</span>
       </div>
       <PadVolume
         label="Volume do drumpad"
@@ -334,27 +566,14 @@ function Drumpad() {
         inputRef={drumVolumeRef}
       />
       <div className="grid grid-cols-3 gap-1.5 px-3 pb-3">
-        {PADS.map(([label, note], i) => (
-          <button
+        {PADS.map(([label, note]) => (
+          <DrumPad
             key={label}
-            type="button"
-            onClick={() => {
-              hit(i)
-              native.noteOn(note, 112, true)
-            }}
-            aria-label={`Pad ${label}, nota ${note}`}
-            className={`${PAD_BASE} aspect-square active:border-[#f5b544]/50 active:from-[#f5b544]/25`}
-          >
-            <span
-              key={hits[i]}
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 rounded-md bg-[#f5b544] ${
-                hits[i] ? 'pad-flash' : 'opacity-0'
-              }`}
-            />
-            <span className="relative truncate text-[10px] font-medium text-white/70">{label}</span>
-            <span className="relative font-mono text-[8px] text-white/25">{note}</span>
-          </button>
+            label={label}
+            note={note}
+            timbre={padTimbres.find((pad) => pad.note === note)}
+            onHit={() => native.noteOn(note, 112, true)}
+          />
         ))}
       </div>
 

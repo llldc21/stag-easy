@@ -15,6 +15,7 @@
 #include "MidiHub.h"
 #include "WavPlayer.h"
 #include "core/ChartParser.hpp"
+#include "core/DrumPads.hpp"
 #include "core/Master.hpp"
 #include "core/ParamQueue.hpp"
 #include "core/SetlistService.hpp"
@@ -83,6 +84,13 @@ public:
     bool bypassed = false;
   };
 
+  struct PadStatus {
+    int note = 0;
+    std::string name;
+    std::string path;
+    bool loaded = false;
+  };
+
   struct Status {
     double latencyMs = 0.0;
     int bufferSize = 256;
@@ -100,7 +108,7 @@ public:
     std::uint64_t layersRevision = 0;
     std::vector<LayerStatus> layers;
     std::vector<stag::PluginState> plugins;
-    std::string drumTimbre;
+    std::vector<PadStatus> drumPads;
     std::string continuousTimbre;
     std::vector<AuStatus> auSlots;
     std::uint64_t auRevision = 0;
@@ -137,7 +145,9 @@ public:
 
   // UI thread, non real-time. Stops and reopens the stream around the change.
   bool loadTimbre(int layerIndex, const std::string& path, std::string& error);
-  bool loadPadTimbre(bool drum, const std::string& path, std::string& error);
+  bool loadDrumPadTimbre(int note, const std::string& path, std::string& error);
+  bool removeDrumPadTimbre(int note, std::string& error);
+  bool loadContinuousTimbre(const std::string& path, std::string& error);
   bool addLayer(std::string& error);
   bool removeLayer(int index, std::string& error);
   bool savePreset(std::string& error);
@@ -218,6 +228,17 @@ private:
     bool wavLoaded = false;
   };
 
+  struct PadRuntime {
+    int note = -1;
+    int channel = -1;
+    std::shared_ptr<WavPlayer> wav; // shared by path
+    bool wavLoaded = false;
+    int soundfontId = -1;
+    bool synthLoaded = false;
+    std::string path;
+    std::string name;
+  };
+
   struct LayerCommand {
     int layer = 0;
     LayerParam param = LayerParam::Volume;
@@ -261,13 +282,37 @@ private:
   bool loadActiveSetlist(std::string& error);
   void createDefaultPreset();
   bool loadLayerTimbre(int index, const std::string& path, std::string& error);
-  bool loadPadTimbreLocked(bool drum, const std::string& path, std::string& error);
+  bool loadContinuousTimbreLocked(const std::string& path, std::string& error);
+  // Installs one pad timbre. Audio must be stopped. decoded is a WAV already
+  // loaded outside the control lock, or null. persist saves the preset and
+  // rolls back on failure. enforceLimits applies the 64/256 MB caps.
+  bool installPadTimbreLocked(int index, const std::string& path,
+                              std::shared_ptr<WavPlayer> decoded, bool persist,
+                              bool enforceLimits, std::string& error);
+  void loadPresetPadTimbres(std::string& error);
+  bool removeDrumPadTimbreLocked(int note, std::string& error);
+  void releasePadResources(PadRuntime& pad);
+  bool acquireSoundfont(const std::string& path, int& id, std::string& error);
+  void releaseSoundfont(int id);
+  std::size_t padMemoryBytesLocked() const;
+  void configureSynthChannels();
+  void reloadTimbresAfterPrepare();
   // Renders one held note of an SF2 into a crossfaded loop, so a continuous
   // pad keeps sounding after the instrument's one-shot samples end.
   bool buildContinuousLoop(const std::string& soundfont, std::string& error);
 
-  static constexpr int kDrumChannel = 9;
+  static constexpr std::array<int, stag::kDrumPadCount> kPadChannels = {8, 9, 10, 11, 12, 13};
+  // Legacy MIDI recording channel for drumpad hits. The pads themselves use
+  // kPadChannels; channel 9 is now the Snare pad.
+  static constexpr int kRecordDrumChannel = 9;
   static constexpr int kContinuousChannel = 15;
+  static constexpr std::size_t kMaxPadBytes = 64u * 1024u * 1024u;
+  static constexpr std::size_t kMaxPadsBytes = 256u * 1024u * 1024u;
+  // Limits as members so the selftest can lower them and exercise the caps
+  // with small WAVs.
+  // shortcut: test-only override; the app never changes the 64/256 MB defaults.
+  std::size_t maxPadBytes_ = kMaxPadBytes;
+  std::size_t maxPadsBytes_ = kMaxPadsBytes;
 
   AudioOutput audio_;
   MidiHub midi_;
@@ -282,14 +327,15 @@ private:
   std::array<LayerRuntime, stag::kMaxLayers> layers_{};
   int layerCount_ = 0;
   stag::Preset preset_;
+  bool presetReadOnly_ = false;
   std::map<std::string, int> soundfonts_;
-  int drumSoundfontId_ = -1;
+  std::map<int, std::size_t> soundfontRefs_;
+  std::array<PadRuntime, stag::kDrumPadCount> drumPads_{};
+  std::map<std::string, std::shared_ptr<WavPlayer>> padWavPlayers_;
+  std::map<std::string, std::size_t> padWavRefs_;
   int continuousSoundfontId_ = -1;
-  WavPlayer drumWav_;
   WavPlayer continuousWav_;
-  bool drumWavLoaded_ = false;
   bool continuousWavLoaded_ = false;
-  bool drumTimbreLoaded_ = false;
   bool continuousTimbreLoaded_ = false;
   // The continuous pad currently held, so the section stays monophonic even if
   // the UI sends overlapping notes.
@@ -345,6 +391,5 @@ private:
   mutable std::recursive_mutex controlMutex_;
   std::string timbreName_;
   std::string presetName_;
-  std::string drumTimbreName_;
   std::string continuousTimbreName_;
 };

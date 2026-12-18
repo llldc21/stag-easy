@@ -5,10 +5,11 @@
 namespace stag {
 
 inline constexpr int kMaxLayers = 8;
+inline constexpr int kDrumPadCount = 6;
 inline constexpr int kMaxSongsPerSetlist = 128;
 inline constexpr int kMaxScenesPerSong = 16;
 inline constexpr int kMaxSetlists = 32;
-inline constexpr int kPresetVersion = 2;
+inline constexpr int kPresetVersion = 3;
 inline constexpr int kSettingsVersion = 1;
 
 enum class ParamId : std::uint8_t {

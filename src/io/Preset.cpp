@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <set>
 
+#include "core/DrumPads.hpp"
 #include "io/Json.hpp"
 
 namespace stag {
@@ -13,7 +14,11 @@ namespace {
 
 const std::set<std::string> kPresetKeys = {
     "version", "id", "name", "bank", "bpm", "masterVolume", "masterReverb",
-    "layers", "plugins", "drumpadOctave", "drumpadContinuous"};
+    "layers", "plugins", "drumpadOctave", "drumpadContinuous", "drumPads"};
+
+const std::set<std::string> kPadKeys = {"note", "path"};
+
+constexpr std::size_t kMaxTimbrePath = 4096;
 
 constexpr std::size_t kMaxPluginParams = 16;
 
@@ -195,6 +200,14 @@ json_object* layerToJson(const LayerData& layer) {
   return obj;
 }
 
+json_object* padToJson(const PadTimbre& pad) {
+  json_object* obj = json_object_new_object();
+  json_object_object_add(obj, "note", json_object_new_int(pad.note));
+  json_object_object_add(obj, "path", json_object_new_string(pad.path.c_str()));
+  applyExtras(obj, pad.extras);
+  return obj;
+}
+
 } // namespace
 
 std::vector<PluginState> defaultPlugins() {
@@ -285,6 +298,52 @@ bool presetFromJson(json_object* root, Preset& out, std::vector<std::string>& wa
       preset.layers.push_back(layerFromJson(item, warnings));
     }
   }
+
+  json_object* pads = json::get(root, "drumPads");
+  if (pads) {
+    preset.drumPadsSpecified = true;
+    if (!json_object_is_type(pads, json_type_array)) {
+      warnings.emplace_back("drumPads is not an array, ignored");
+    } else {
+      const std::size_t count = json_object_array_length(pads);
+      for (std::size_t i = 0; i < count; ++i) {
+        json_object* item = json_object_array_get_idx(pads, i);
+        if (!item || !json_object_is_type(item, json_type_object)) {
+          warnings.emplace_back("drum pad entry is not an object, skipped");
+          continue;
+        }
+        PadTimbre pad;
+        pad.note = json::getInt(item, "note", -1);
+        pad.path = json::getString(item, "path", "");
+        if (drumPadIndex(pad.note) < 0) {
+          warnings.emplace_back("drum pad note invalid, skipped");
+          continue;
+        }
+        if (pad.path.empty()) {
+          warnings.emplace_back("drum pad without path, skipped");
+          continue;
+        }
+        if (pad.path.size() > kMaxTimbrePath) {
+          warnings.emplace_back("drum pad path too long, skipped");
+          continue;
+        }
+        collectExtras(item, kPadKeys, pad.extras);
+        const auto duplicate = std::find_if(
+            preset.drumPads.begin(), preset.drumPads.end(),
+            [&pad](const PadTimbre& other) { return other.note == pad.note; });
+        if (duplicate != preset.drumPads.end()) {
+          warnings.emplace_back("duplicate drum pad note, last one wins");
+          *duplicate = std::move(pad);
+        } else if (preset.drumPads.size() >=
+                   static_cast<std::size_t>(kDrumPadCount)) {
+          warnings.emplace_back("more than 6 drum pads, extra dropped");
+        } else {
+          preset.drumPads.push_back(std::move(pad));
+        }
+      }
+    }
+  }
+
   collectExtras(root, kPresetKeys, preset.extras);
   out = std::move(preset);
   return true;
@@ -312,6 +371,11 @@ json_object* presetToJson(const Preset& preset) {
   json_object_object_add(root, "drumpadOctave", json_object_new_int(preset.drumpadOctave));
   json_object_object_add(root, "drumpadContinuous",
                          json_object_new_boolean(preset.drumpadContinuous));
+  json_object* pads = json_object_new_array();
+  for (const PadTimbre& pad : preset.drumPads) {
+    json_object_array_add(pads, padToJson(pad));
+  }
+  json_object_object_add(root, "drumPads", pads);
   applyExtras(root, preset.extras);
   return root;
 }

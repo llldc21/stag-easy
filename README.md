@@ -42,8 +42,8 @@ make test # selftest: render SF2, WAV e round-trip de preset
 Requisitos: `brew install fluid-synth json-c`. O `json-c` já era usado pelo núcleo.
 
 Funciona hoje: tocar notas pelo drumpad e pelos pads contínuos, timbre SF2/WAV
-carregado pelo diálogo de arquivo (por camada, e separado para o drumpad e para
-os pads contínuos), volume do drumpad e dos pads contínuos,
+carregado pelo diálogo de arquivo (por camada, e separado para os 6 pads do
+drumpad e para os pads contínuos), volume do drumpad e dos pads contínuos,
 volume/pan/corte/reverb/ataque/release,
 mute/solo, faixa de notas e velocity, transpose e canal MIDI por camada, até 8
 camadas (adicionar e remover), gravação MIDI em `.mid` (botão REC), volume master,
@@ -56,6 +56,14 @@ prazo do callback).
 
 A UI de produção fica em `ui/` (React + Vite). `make ui` copia a build para o
 bundle. As gravações vão para `~/Library/Application Support/StagEasy/recordings/`.
+
+Cada pad do drumpad guarda um timbre próprio no preset da música. Carregue com
+clique direito (desktop) ou toque longo de 3 s (mobile/tablet); o menu do pad
+também abre com `Shift+F10` ou com o botão `⋯`. Pad sem timbre fica mudo e mostra
+`+`. WAV e SF2 funcionam em qualquer pad, um timbre por slot (recarregar
+substitui), com limite de 64 MB por pad e 256 MB no total. O `settings.json`
+antigo só semeia os pads na primeira migração. Um SF2 melódico toca a nota do pad
+como som melódico.
 
 ## Build e testes
 

@@ -38,6 +38,12 @@ void migrateV1toV2(json_object* root) {
   json_object_object_add(root, "version", json_object_new_int(2));
 }
 
+void migrateV2toV3(json_object* root) {
+  // drumPads is left absent on purpose: AppCore seeds it once from the legacy
+  // global timbre. A present empty array means "no pad timbre", explicitly.
+  json_object_object_add(root, "version", json_object_new_int(3));
+}
+
 } // namespace
 
 int documentVersion(json_object* root) {
@@ -67,6 +73,10 @@ bool migrateToCurrent(json_object* root, std::string& error) {
       case 1:
         migrateV1toV2(root);
         version = 2;
+        break;
+      case 2:
+        migrateV2toV3(root);
+        version = 3;
         break;
       default:
         error = "no migration from version " + std::to_string(version);

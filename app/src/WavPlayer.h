@@ -11,7 +11,10 @@ class WavPlayer {
 public:
   WavPlayer() = default;
 
-  bool load(const std::string& path, std::string& error);
+  // maxMemoryBytes > 0 refuses a file whose decoded samples would not fit,
+  // after reading the header and before allocating them.
+  bool load(const std::string& path, std::string& error,
+            std::size_t maxMemoryBytes = 0);
   // Replaces the sample with in-memory data (used for rendered sustain loops).
   void setData(std::vector<float> left, std::vector<float> right, int sampleRate,
                int rootNote, std::string name);
@@ -26,6 +29,7 @@ public:
 
   bool loaded() const { return sampleRate_ > 0 && !left_.empty(); }
   std::string name() const { return name_; }
+  std::size_t memoryBytes() const { return (left_.size() + right_.size()) * sizeof(float); }
 
 private:
   struct Voice {

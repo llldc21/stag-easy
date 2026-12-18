@@ -62,6 +62,15 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
       @"bypassed" : @(slot.bypassed),
     }];
   }
+  NSMutableArray* drumPads = [NSMutableArray array];
+  for (const AppCore::PadStatus& pad : status.drumPads) {
+    [drumPads addObject:@{
+      @"note" : @(pad.note),
+      @"name" : [NSString stringWithUTF8String:pad.name.c_str()],
+      @"path" : [NSString stringWithUTF8String:pad.path.c_str()],
+      @"loaded" : @(pad.loaded),
+    }];
+  }
   return @{
     @"type" : @"status",
     @"latency" : [NSString stringWithFormat:@"%.1f ms", status.latencyMs],
@@ -81,7 +90,7 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
     @"layersRevision" : @(status.layersRevision),
     @"layers" : layers,
     @"plugins" : plugins,
-    @"drumTimbre" : [NSString stringWithUTF8String:status.drumTimbre.c_str()],
+    @"drumPads" : drumPads,
     @"continuousTimbre" : [NSString stringWithUTF8String:status.continuousTimbre.c_str()],
     @"auSlots" : auSlots,
     @"auRevision" : @(status.auRevision),
@@ -412,15 +421,28 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
   }];
 }
 
-- (void)loadPadTimbreAction:(NSString*)pad {
+- (void)loadPadTimbreAction:(id)target {
   if (!_started) {
     return;
   }
-  const bool drum = [pad isEqualToString:@"drum"];
+  const bool continuous =
+      [target isKindOfClass:[NSString class]] && [target isEqualToString:@"continuous"];
+  int note = -1;
+  if (!continuous) {
+    const int value = [target intValue];
+    note = value >= 0 && value < stag::kDrumPadCount
+        ? stag::kDrumPadNotes[static_cast<std::size_t>(value)]
+        : value;
+    if (stag::drumPadIndex(note) < 0) {
+      return;
+    }
+  }
   [self openTimbrePanel:^(NSString* path) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       std::string error;
-      const bool ok = self->_core.loadPadTimbre(drum, path.UTF8String, error);
+      const bool ok = continuous
+          ? self->_core.loadContinuousTimbre(path.UTF8String, error)
+          : self->_core.loadDrumPadTimbre(note, path.UTF8String, error);
       dispatch_async(dispatch_get_main_queue(), ^{
         if (!ok) {
           [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
@@ -429,6 +451,22 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
       });
     });
   }];
+}
+
+- (void)removePadTimbreAction:(int)note {
+  if (!_started) {
+    return;
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    std::string error;
+    const bool ok = self->_core.removeDrumPadTimbre(note, error);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!ok) {
+        [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
+      }
+      [self pushStatus];
+    });
+  });
 }
 
 - (void)loadTimbreAction:(id)sender {
@@ -571,6 +609,8 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
     [self loadTimbreForLayer:[body[@"layer"] intValue]];
   } else if ([command isEqualToString:@"loadPadTimbre"]) {
     [self loadPadTimbreAction:body[@"pad"]];
+  } else if ([command isEqualToString:@"removePadTimbre"]) {
+    [self removePadTimbreAction:[body[@"pad"] intValue]];
   } else if ([command isEqualToString:@"savePreset"]) {
     [self savePresetAction:nil];
   } else if ([command isEqualToString:@"status"]) {
