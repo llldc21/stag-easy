@@ -82,6 +82,17 @@ O comparador de alterações ignora o volume master e a quantidade de efeitos.
 A troca para as notas e os WAV antes de aplicar o preset, com um fade curto e sem
 retomar notas.
 
+Cada camada tem um slot próprio de reverb AU, escolhido no detalhe da camada:
+selecionar, substituir, bypass, editor do plugin e remover. O AU processa só
+aquela camada, com uma instância independente por camada mesmo quando duas usam o
+mesmo plugin, e o estado sobrevive no preset. Com AU, o knob Reverb vira o wet
+mix do insert (linear: 0 é seco, 1 é só efeito) e o send MIDI para o reverb do
+master vai a zero. Sem AU, o knob continua sendo o send legado para o reverb
+interno do master, então presets antigos soam igual. AU ausente ao abrir é
+avisado e não impede a camada de abrir. Para separar o áudio de cada camada, o
+app mantém um FluidSynth por camada, o que aumenta o uso de memória e CPU com o
+número de camadas e AUs carregados. Não há compensação de latência do AU na v1.
+
 ## Build e testes
 
 Requisitos: `clang++` com C++20 e `json-c` (`brew install json-c`).

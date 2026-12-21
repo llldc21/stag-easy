@@ -11,6 +11,7 @@
 #include <set>
 #include <thread>
 
+#include "core/ReverbMix.hpp"
 #include "io/MidiFile.hpp"
 #include "io/SetlistRepository.hpp"
 #include "Sf2Loop.h"
@@ -290,6 +291,11 @@ bool AppCore::loadInitialState(std::string& error) {
   if (!auError.empty()) {
     error = auError; // a missing plugin is reported, but the app still runs
   }
+  std::string layerAuError;
+  reloadLayerReverbAus(layerAuError);
+  if (!layerAuError.empty() && error.empty()) {
+    error = layerAuError;
+  }
   auRevision_ = 1;
   refreshStatusStrings();
 
@@ -553,26 +559,35 @@ void AppCore::applyLayerMix(int index) {
   }
   const bool audible =
       layer.data.enabled && !layer.data.mute && (!anySolo || layer.data.solo);
+  FluidEngine* engine = layer.synth.get();
   if (!audible && layer.audible) {
-    synth_.controlChange(layer.channel, 120, 0); // all sounds off
+    if (engine) {
+      engine->controlChange(layer.channel, 120, 0); // all sounds off
+    }
     layer.wav.allNotesOff();
   }
   layer.audible = audible;
 
   const int volume =
       audible ? static_cast<int>(std::lround(layer.data.volume * 127.0f)) : 0;
-  synth_.controlChange(layer.channel, 7, volume);
-  synth_.controlChange(layer.channel, 10,
-                       static_cast<int>(std::lround((layer.data.pan * 0.5f + 0.5f) * 127.0f)));
-  synth_.controlChange(layer.channel, 74,
-                       static_cast<int>(std::lround(layer.data.cutoff * 127.0f)));
-  synth_.controlChange(layer.channel, 91,
-                       static_cast<int>(std::lround(layer.data.reverb * 127.0f)));
-  synth_.controlChange(layer.channel, 73,
-                       static_cast<int>(std::lround(layer.data.attack * 127.0f)));
-  synth_.controlChange(layer.channel, 72,
-                       static_cast<int>(std::lround(layer.data.release * 127.0f)));
-  synth_.controlChange(layer.channel, 11, 127);
+  if (engine) {
+    engine->controlChange(layer.channel, 7, volume);
+    engine->controlChange(
+        layer.channel, 10,
+        static_cast<int>(std::lround((layer.data.pan * 0.5f + 0.5f) * 127.0f)));
+    engine->controlChange(layer.channel, 74,
+                          static_cast<int>(std::lround(layer.data.cutoff * 127.0f)));
+    // With a loaded AU the send is off: the knob is the AU wet mix instead.
+    const bool hasReverbAu = layer.reverbAu && layer.reverbAu->loaded();
+    engine->controlChange(
+        layer.channel, 91,
+        hasReverbAu ? 0 : static_cast<int>(std::lround(layer.data.reverb * 127.0f)));
+    engine->controlChange(layer.channel, 73,
+                          static_cast<int>(std::lround(layer.data.attack * 127.0f)));
+    engine->controlChange(layer.channel, 72,
+                          static_cast<int>(std::lround(layer.data.release * 127.0f)));
+    engine->controlChange(layer.channel, 11, 127);
+  }
   layer.wav.setGain(audible ? layer.data.volume : 0.0f);
 }
 
@@ -618,6 +633,41 @@ bool AppCore::reloadAuSlotsLocked(std::string& error) {
   }
   preset_.plugins = std::move(kept);
   return error.empty();
+}
+
+bool AppCore::reloadLayerReverbAus(std::string& error) {
+  bool ok = true;
+  for (int i = 0; i < layerCount_; ++i) {
+    auto& layer = layers_[i];
+    if (layer.reverbAu) {
+      layer.reverbAu->unload();
+      layer.reverbAu.reset();
+    }
+    layer.reverbBypassed = false;
+    const stag::PluginState& saved = layer.data.reverbAu;
+    if (saved.id.empty()) {
+      applyLayerMix(i);
+      continue;
+    }
+    auto host = std::make_unique<stag::AuHost>();
+    std::string auError;
+    const double rate = audio_.sampleRate() > 0.0 ? audio_.sampleRate() : 48000.0;
+    if (!host->prepare(rate, 1024, auError) ||
+        !host->load(saved.id, saved.state, auError)) {
+      // Keep the entry: a save must not erase an AU that is only missing now.
+      if (ok) {
+        error = auError.empty() ? "AU indisponível: " + saved.id : auError;
+      }
+      ok = false;
+      applyLayerMix(i);
+      continue;
+    }
+    host->setBypassed(!saved.enabled);
+    layer.reverbBypassed = !saved.enabled;
+    layer.reverbAu = std::move(host);
+    applyLayerMix(i);
+  }
+  return ok;
 }
 
 void AppCore::applyPluginStates() {
@@ -757,6 +807,29 @@ void AppCore::releasePadResources(PadRuntime& pad) {
   pad.synthLoaded = false;
 }
 
+FluidEngine* AppCore::ensureLayerSynth(int index, std::string& error) {
+  if (index < 0 || index >= stag::kMaxLayers) {
+    error = "invalid layer";
+    return nullptr;
+  }
+  auto& layer = layers_[index];
+  if (!layer.synth) {
+    auto engine = std::make_unique<FluidEngine>();
+    const double rate = audio_.sampleRate() > 0.0 ? audio_.sampleRate() : 48000.0;
+    if (!engine->prepare(rate, error)) {
+      return nullptr;
+    }
+    layer.synth = std::move(engine);
+  }
+  if (layer.layerL.size() < static_cast<std::size_t>(kMaxBlockSize)) {
+    layer.layerL.resize(kMaxBlockSize);
+    layer.layerR.resize(kMaxBlockSize);
+    layer.wetL.resize(kMaxBlockSize);
+    layer.wetR.resize(kMaxBlockSize);
+  }
+  return layer.synth.get();
+}
+
 bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& error) {
   if (index < 0 || index >= layerCount_) {
     error = "invalid layer";
@@ -765,40 +838,28 @@ bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& e
   const std::filesystem::path file(path);
   const std::string ext = lowerExtension(file);
   auto& layer = layers_[index];
+  FluidEngine* engine = ensureLayerSynth(index, error);
+  if (engine == nullptr) {
+    return false;
+  }
 
   if (ext == ".sf2") {
     int id = -1;
-    const auto found = soundfonts_.find(path);
-    const bool cached = found != soundfonts_.end();
-    if (cached) {
-      id = found->second;
-    }
-    const int oldId = layer.soundfontId;
-    bool acquired = false;
-    if (!cached || id != oldId) {
-      if (!acquireSoundfont(path, id, error)) {
-        return false;
-      }
-      acquired = true;
-    }
-    if (id < 0) {
-      error = "soundfont failed to load";
+    if (!engine->loadSoundfont(path, id, error)) {
       return false;
     }
     std::string presetName;
-    if (!synth_.selectProgram(layer.channel, id, layer.bank, layer.program, &presetName,
-                              error)) {
-      if (acquired) {
-        releaseSoundfont(id);
-      }
+    if (!engine->selectProgram(layer.channel, id, layer.bank, layer.program, &presetName,
+                               error)) {
+      std::string ignored;
+      engine->unloadSoundfont(id, ignored);
       return false;
     }
-    if (acquired) {
-      if (oldId >= 0) {
-        releaseSoundfont(oldId);
-      }
-      layer.soundfontId = id;
+    if (layer.soundfontId >= 0 && layer.soundfontId != id) {
+      std::string ignored;
+      engine->unloadSoundfont(layer.soundfontId, ignored);
     }
+    layer.soundfontId = id;
     // The drum pad keeps its own timbre: a layer timbre never selects a kit.
     layer.synthLoaded = true;
     layer.wavLoaded = false;
@@ -809,7 +870,8 @@ bool AppCore::loadLayerTimbre(int index, const std::string& path, std::string& e
     }
     layer.wav.prepare(audio_.sampleRate());
     if (layer.soundfontId >= 0) {
-      releaseSoundfont(layer.soundfontId);
+      std::string ignored;
+      engine->unloadSoundfont(layer.soundfontId, ignored);
       layer.soundfontId = -1;
     }
     layer.wavLoaded = true;
@@ -1192,9 +1254,16 @@ void AppCore::releaseAllRuntimeLocked() {
   synth_.allNotesOff();
   for (int i = 0; i < layerCount_; ++i) {
     layers_[i].wav.allNotesOff();
-    if (layers_[i].soundfontId >= 0) {
-      releaseSoundfont(layers_[i].soundfontId);
-      layers_[i].soundfontId = -1;
+    if (layers_[i].synth) {
+      layers_[i].synth->allNotesOff();
+      if (layers_[i].soundfontId >= 0) {
+        std::string ignored;
+        layers_[i].synth->unloadSoundfont(layers_[i].soundfontId, ignored);
+      }
+    }
+    layers_[i].soundfontId = -1;
+    if (layers_[i].reverbAu) {
+      layers_[i].reverbAu->unload();
     }
   }
   for (const auto& entry : padWavPlayers_) {
@@ -1303,6 +1372,11 @@ bool AppCore::applyPresetLocked(const stag::Preset& preset, bool readOnly,
   if (!auError.empty() && error.empty()) {
     error = auError;
   }
+  std::string layerAuError;
+  reloadLayerReverbAus(layerAuError);
+  if (!layerAuError.empty() && error.empty()) {
+    error = layerAuError;
+  }
 
   layersRevision_.fetch_add(1);
   ++auRevision_;
@@ -1379,6 +1453,10 @@ void AppCore::reloadTimbresAfterPrepare() {
   soundfonts_.clear();
   soundfontRefs_.clear();
   for (int i = 0; i < layerCount_; ++i) {
+    if (layers_[i].synth) {
+      std::string engineError;
+      layers_[i].synth->prepare(audio_.sampleRate(), engineError);
+    }
     layers_[i].soundfontId = -1;
     layers_[i].synthLoaded = false;
   }
@@ -1398,6 +1476,8 @@ void AppCore::reloadTimbresAfterPrepare() {
       loadLayerTimbre(i, layers_[i].data.samplePath, ignored);
     }
   }
+  std::string auError;
+  reloadLayerReverbAus(auError);
   for (const stag::PadTimbre& entry : preset_.drumPads) {
     const int index = stag::drumPadIndex(entry.note);
     if (index >= 0) {
@@ -1473,11 +1553,17 @@ bool AppCore::removeLayer(int index, std::string& error) {
   ready_.store(false);
   audio_.close();
 
-  synth_.controlChange(layers_[index].channel, 120, 0); // all sounds off
+  if (layers_[index].synth) {
+    layers_[index].synth->controlChange(layers_[index].channel, 120, 0); // all sounds off
+    if (layers_[index].soundfontId >= 0) {
+      std::string ignored;
+      layers_[index].synth->unloadSoundfont(layers_[index].soundfontId, ignored);
+      layers_[index].soundfontId = -1;
+    }
+  }
   layers_[index].wav.allNotesOff();
-  if (layers_[index].soundfontId >= 0) {
-    releaseSoundfont(layers_[index].soundfontId);
-    layers_[index].soundfontId = -1;
+  if (layers_[index].reverbAu) {
+    layers_[index].reverbAu->unload();
   }
   for (int i = index; i < layerCount_ - 1; ++i) {
     layers_[i] = std::move(layers_[i + 1]);
@@ -1536,6 +1622,15 @@ bool AppCore::savePreset(std::string& error) {
   }
   if (preset_.layers.size() != static_cast<std::size_t>(layerCount_)) {
     preset_.layers.resize(static_cast<std::size_t>(layerCount_));
+  }
+  for (int i = 0; i < layerCount_; ++i) {
+    stag::PluginState& plugin = preset_.layers[static_cast<std::size_t>(i)].reverbAu;
+    if (plugin.id.empty() || !layers_[i].reverbAu || !layers_[i].reverbAu->loaded()) {
+      continue; // a missing AU keeps its saved state
+    }
+    plugin.name = layers_[i].reverbAu->name();
+    plugin.state = layers_[i].reverbAu->stateBase64();
+    plugin.enabled = !layers_[i].reverbAu->bypassed();
   }
   stag::PresetRepository repository(presets_);
   if (!repository.save(preset_, error)) {
@@ -1747,6 +1842,107 @@ void AppCore::openPluginEditor(int index) {
   }
 }
 
+bool AppCore::addLayerReverbAu(int layerIndex, const std::string& id, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (layerIndex < 0 || layerIndex >= layerCount_) {
+    error = "camada inválida";
+    return false;
+  }
+  if (presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  if (preset_.layers.size() <= static_cast<std::size_t>(layerIndex)) {
+    error = "camada sem preset";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  const double sampleRate = audio_.sampleRate() > 0.0 ? audio_.sampleRate() : 48000.0;
+  ready_.store(false);
+  audio_.close();
+
+  auto host = std::make_unique<stag::AuHost>();
+  std::string auError;
+  const bool ok = host->prepare(sampleRate, 1024, auError) && host->load(id, "", auError);
+  if (ok) {
+    if (layers_[layerIndex].reverbAu) {
+      layers_[layerIndex].reverbAu->unload();
+    }
+    layers_[layerIndex].reverbAu = std::move(host);
+    layers_[layerIndex].reverbBypassed = false;
+    stag::PluginState entry;
+    entry.id = id;
+    entry.name = layers_[layerIndex].reverbAu->name();
+    entry.enabled = true;
+    preset_.layers[static_cast<std::size_t>(layerIndex)].reverbAu = entry;
+    layers_[layerIndex].data.reverbAu = entry;
+    applyLayerMix(layerIndex);
+    std::string saveError;
+    savePreset(saveError); // audio is stopped, so the AU state snapshot is safe
+    layersRevision_.fetch_add(1);
+  } else {
+    error = auError.empty() ? "falha ao carregar o AU" : auError;
+  }
+  if (!reopenAudioLocked(oldBuffer, oldRate, error)) {
+    return false;
+  }
+  return ok;
+}
+
+bool AppCore::removeLayerReverbAu(int layerIndex, std::string& error) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (layerIndex < 0 || layerIndex >= layerCount_) {
+    error = "camada inválida";
+    return false;
+  }
+  if (presetReadOnly_) {
+    error = "preset somente leitura";
+    return false;
+  }
+  const double oldRate = audio_.sampleRate();
+  const int oldBuffer = bufferSize_;
+  ready_.store(false);
+  audio_.close();
+
+  if (layers_[layerIndex].reverbAu) {
+    layers_[layerIndex].reverbAu->unload();
+    layers_[layerIndex].reverbAu.reset();
+  }
+  layers_[layerIndex].reverbBypassed = false;
+  if (layerIndex < static_cast<int>(preset_.layers.size())) {
+    preset_.layers[static_cast<std::size_t>(layerIndex)].reverbAu = stag::PluginState{};
+  }
+  layers_[layerIndex].data.reverbAu = stag::PluginState{};
+  applyLayerMix(layerIndex);
+  std::string saveError;
+  savePreset(saveError);
+  layersRevision_.fetch_add(1);
+  return reopenAudioLocked(oldBuffer, oldRate, error);
+}
+
+void AppCore::setLayerReverbBypassed(int layerIndex, bool bypassed) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (layerIndex < 0 || layerIndex >= layerCount_ || !layers_[layerIndex].reverbAu) {
+    return;
+  }
+  layers_[layerIndex].reverbAu->setBypassed(bypassed);
+  layers_[layerIndex].reverbBypassed = bypassed;
+  if (layerIndex < static_cast<int>(preset_.layers.size())) {
+    preset_.layers[static_cast<std::size_t>(layerIndex)].reverbAu.enabled = !bypassed;
+  }
+  layers_[layerIndex].data.reverbAu.enabled = !bypassed;
+  applyLayerMix(layerIndex);
+  layersRevision_.fetch_add(1);
+}
+
+void AppCore::openLayerReverbEditor(int layerIndex) {
+  std::lock_guard<std::recursive_mutex> control(controlMutex_);
+  if (layerIndex >= 0 && layerIndex < layerCount_ && layers_[layerIndex].reverbAu) {
+    layers_[layerIndex].reverbAu->openEditor();
+  }
+}
+
 void AppCore::recordEvent(const stag::MidiEvent& event) {
   if (!recording_.load(std::memory_order_relaxed)) {
     return;
@@ -1896,31 +2092,59 @@ void AppCore::render(float* outL, float* outR, int numSamples) {
   std::fill(outL, outL + numSamples, 0.0f);
   std::fill(outR, outR + numSamples, 0.0f);
   synth_.render(outL, outR, numSamples);
-  const float synthPeak = std::max(peakOf(outL, numSamples), peakOf(outR, numSamples));
   for (int i = 0; i < layerCount_; ++i) {
+    auto& layer = layers_[i];
+    if (numSamples > kMaxBlockSize ||
+        layer.layerL.size() < static_cast<std::size_t>(numSamples)) {
+      // The AU path needs the pre-allocated block; the dry path does not.
+      if (layer.wavLoaded) {
+        layer.wav.render(outL, outR, numSamples);
+      }
+      continue;
+    }
+    float* layerL = layer.layerL.data();
+    float* layerR = layer.layerR.data();
+    std::fill_n(layerL, numSamples, 0.0f);
+    std::fill_n(layerR, numSamples, 0.0f);
+    if (layer.synth && layer.synthLoaded) {
+      layer.synth->render(layerL, layerR, numSamples);
+    }
+    if (layer.wavLoaded) {
+      layer.wav.render(layerL, layerR, numSamples);
+    }
+
+    if (layer.reverbAu && layer.reverbAu->loaded()) {
+      float* wetL = layer.wetL.data();
+      float* wetR = layer.wetR.data();
+      std::copy_n(layerL, numSamples, wetL);
+      std::copy_n(layerR, numSamples, wetR);
+      // The host's bypass flag is atomic: read it, not the UI mirror.
+      const bool bypassed = layer.reverbAu->bypassed();
+      if (!bypassed) {
+        layer.reverbAu->process(wetL, wetR, numSamples);
+      }
+      // Bypass is the dry path at any mix; otherwise linear dry/wet.
+      const stag::WetDryGain gain =
+          bypassed ? stag::WetDryGain{1.0f, 0.0f} : stag::wetDryGain(layer.data.reverb);
+      for (int s = 0; s < numSamples; ++s) {
+        layerL[s] = layerL[s] * gain.dry + wetL[s] * gain.wet;
+        layerR[s] = layerR[s] * gain.dry + wetR[s] * gain.wet;
+      }
+    }
+
+    for (int s = 0; s < numSamples; ++s) {
+      outL[s] += layerL[s];
+      outR[s] += layerR[s];
+    }
     bool sounding = false;
     for (bool note : layerSounding_[static_cast<std::size_t>(i)]) {
       sounding = sounding || note;
     }
-    const float target = sounding && layers_[i].audible ? 1.0f : 0.0f;
+    const float target = sounding && layer.audible ? 1.0f : 0.0f;
     float& env = layerEnv_[static_cast<std::size_t>(i)];
     env = target > env ? target : env * 0.9f;
-    float level = synthPeak * env;
-    if (layers_[i].wavLoaded) {
-      if (numSamples <= static_cast<int>(meterL_.size())) {
-        std::fill_n(meterL_.begin(), numSamples, 0.0f);
-        std::fill_n(meterR_.begin(), numSamples, 0.0f);
-        layers_[i].wav.render(meterL_.data(), meterR_.data(), numSamples);
-        level = std::max(level, std::max(peakOf(meterL_.data(), numSamples),
-                                        peakOf(meterR_.data(), numSamples)));
-        for (int s = 0; s < numSamples; ++s) {
-          outL[s] += meterL_[static_cast<std::size_t>(s)];
-          outR[s] += meterR_[static_cast<std::size_t>(s)];
-        }
-      } else {
-        layers_[i].wav.render(outL, outR, numSamples);
-      }
-    }
+    const float level =
+        std::max(peakOf(layerL, numSamples), peakOf(layerR, numSamples)) * env;
     auto& held = layerPeak_[static_cast<std::size_t>(i)];
     held.store(std::max(level, held.load(std::memory_order_relaxed) * 0.98f),
                std::memory_order_relaxed);
@@ -2003,7 +2227,9 @@ void AppCore::processMidiEvent(const stag::MidiEvent& event) {
     routeControlChange(channel, event.data1, event.data2);
   } else if ((event.status & 0xF0u) == 0xE0u) {
     for (int i = 0; i < layerCount_; ++i) {
-      synth_.pitchBend(layers_[i].channel, (event.data2 << 7) | event.data1);
+      if (layers_[i].synth) {
+        layers_[i].synth->pitchBend(layers_[i].channel, (event.data2 << 7) | event.data1);
+      }
     }
   }
 }
@@ -2034,8 +2260,8 @@ void AppCore::routeNoteOn(int channel, int note, int velocity) {
     }
     const int shaped = std::clamp(
         static_cast<int>(std::lround(velocity * data.velocity)), 1, 127);
-    if (layer.synthLoaded) {
-      synth_.noteOn(layer.channel, transposed, shaped);
+    if (layer.synthLoaded && layer.synth) {
+      layer.synth->noteOn(layer.channel, transposed, shaped);
     }
     if (layer.wavLoaded) {
       layer.wav.noteOn(transposed, shaped / 127.0f);
@@ -2053,8 +2279,8 @@ void AppCore::routeNoteOff(int channel, int note) {
       continue;
     }
     const int transposed = note + data.transpose;
-    if (layer.synthLoaded) {
-      synth_.noteOff(layer.channel, transposed);
+    if (layer.synthLoaded && layer.synth) {
+      layer.synth->noteOff(layer.channel, transposed);
     }
     if (layer.wavLoaded) {
       layer.wav.noteOff(transposed);
@@ -2168,7 +2394,9 @@ void AppCore::routeControlChange(int channel, int controller, int value) {
       }
     }
     for (int i = 0; i < layerCount_; ++i) {
-      synth_.controlChange(layers_[i].channel, controller, value);
+      if (layers_[i].synth) {
+        layers_[i].synth->controlChange(layers_[i].channel, controller, value);
+      }
     }
     for (int padChannel : kPadChannels) {
       synth_.controlChange(padChannel, controller, value);
@@ -2188,19 +2416,19 @@ void AppCore::routeControlChange(int channel, int controller, int value) {
       mapped = true;
       switch (entry.target) {
       case stag::ParamId::Volume:
-        synth_.controlChange(layer.channel, 7, value);
+        if (layer.synth) layer.synth->controlChange(layer.channel, 7, value);
         break;
       case stag::ParamId::Pan:
-        synth_.controlChange(layer.channel, 10, value);
+        if (layer.synth) layer.synth->controlChange(layer.channel, 10, value);
         break;
       case stag::ParamId::Cutoff:
-        synth_.controlChange(layer.channel, 74, value);
+        if (layer.synth) layer.synth->controlChange(layer.channel, 74, value);
         break;
       case stag::ParamId::Reverb:
-        synth_.controlChange(layer.channel, 91, value);
+        if (layer.synth) layer.synth->controlChange(layer.channel, 91, value);
         break;
       case stag::ParamId::Expression:
-        synth_.controlChange(layer.channel, 11, value);
+        if (layer.synth) layer.synth->controlChange(layer.channel, 11, value);
         break;
       case stag::ParamId::MasterVolume:
         pendingMasterVolume_.store(value / 127.0f);
@@ -2212,8 +2440,8 @@ void AppCore::routeControlChange(int channel, int controller, int value) {
         break;
       }
     }
-    if (!mapped) {
-      synth_.controlChange(layer.channel, controller, value);
+    if (!mapped && layer.synth) {
+      layer.synth->controlChange(layer.channel, controller, value);
     }
   }
 }
@@ -2274,6 +2502,9 @@ void AppCore::panic() {
   activeContinuousNote_ = -1;
   sustainDown_ = false;
   for (int i = 0; i < layerCount_; ++i) {
+    if (layers_[i].synth) {
+      layers_[i].synth->allNotesOff();
+    }
     layers_[i].wav.allNotesOff();
     layerHeld_[static_cast<std::size_t>(i)].fill(false);
     layerSounding_[static_cast<std::size_t>(i)].fill(false);
@@ -2339,6 +2570,9 @@ AppCore::Status AppCore::status() const {
       entry.velHigh = layer.velHigh;
       entry.transpose = layer.transpose;
       entry.midiChannel = layer.midiChannel;
+      entry.reverbAuId = layer.reverbAu.id;
+      entry.reverbAuName = layer.reverbAu.name;
+      entry.reverbAuBypassed = layers_[i].reverbBypassed;
       status.layers.push_back(entry);
     }
     for (int i = 0; i < stag::kDrumPadCount; ++i) {
@@ -2608,6 +2842,66 @@ int AppCore::runSelfTest() {
               std::printf("PASS au slots\n");
             } else {
               std::printf("FAIL au slots: %s\n", auError.c_str());
+              ++failures;
+            }
+          }
+        }
+        // Layer reverb AU: one slot on layer 0, layer 1 without AU, master and
+        // the other layer untouched. A missing AU is reported and kept.
+        {
+          std::string layerAuId;
+          for (const stag::AuHost::Info& effect : stag::AuHost::listEffects()) {
+            if (effect.manufacturer == "Apple") {
+              layerAuId = effect.id;
+              break;
+            }
+          }
+          if (layerAuId.empty()) {
+            std::printf("SKIP layer au: no Apple AU loaded\n");
+          } else {
+            std::string layerError;
+            const bool twoLayers =
+                core.status().layers.size() >= 2 || core.addLayer(layerError);
+            const std::size_t masterBefore = core.status().auSlots.size();
+            const std::size_t pluginsBefore = core.preset_.plugins.size();
+            bool ok = twoLayers && core.addLayerReverbAu(0, layerAuId, layerError);
+            const AppCore::Status afterAdd = core.status();
+            ok = ok && afterAdd.layers.size() >= 2 &&
+                 afterAdd.layers[0].reverbAuId == layerAuId &&
+                 afterAdd.layers[1].reverbAuId.empty() &&
+                 afterAdd.auSlots.size() == masterBefore &&
+                 core.preset_.plugins.size() == pluginsBefore &&
+                 core.preset_.layers[0].reverbAu.id == layerAuId;
+            // Same AU on layer 1: a separate instance and bypass state.
+            ok = ok && core.addLayerReverbAu(1, layerAuId, layerError) &&
+                 core.status().layers[1].reverbAuId == layerAuId;
+            core.setLayerReverbBypassed(1, true);
+            ok = ok && core.status().layers[1].reverbAuBypassed &&
+                 !core.status().layers[0].reverbAuBypassed;
+            core.setLayerReverbBypassed(0, true);
+            ok = ok && core.status().layers[0].reverbAuBypassed;
+            core.setLayerReverbBypassed(0, false);
+            core.setLayerReverbBypassed(1, false);
+            ok = ok && !core.status().layers[0].reverbAuBypassed &&
+                 !core.status().layers[1].reverbAuBypassed;
+
+            stag::PluginState missing{"au:missing.plugin", "Missing", true, {}, ""};
+            core.preset_.layers[0].reverbAu = missing;
+            core.layers_[0].data.reverbAu = missing;
+            std::string missingError;
+            core.reloadLayerReverbAus(missingError);
+            ok = ok && !missingError.empty() &&
+                 core.preset_.layers[0].reverbAu.id == "au:missing.plugin";
+
+            ok = ok && core.removeLayerReverbAu(1, layerError) &&
+                 core.status().layers[1].reverbAuId.empty();
+            ok = ok && core.removeLayerReverbAu(0, layerError) &&
+                 core.status().layers[0].reverbAuId.empty() &&
+                 core.preset_.layers[0].reverbAu.id.empty();
+            if (ok) {
+              std::printf("PASS layer au\n");
+            } else {
+              std::printf("FAIL layer au: %s\n", layerError.c_str());
               ++failures;
             }
           }

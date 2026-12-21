@@ -25,7 +25,7 @@ constexpr std::size_t kMaxPluginParams = 16;
 const std::set<std::string> kLayerKeys = {
     "id", "name", "color", "samplePath", "enabled", "mute", "solo", "volume",
     "pan", "cutoff", "reverb", "attack", "release", "noteLow", "noteHigh",
-    "velLow", "velHigh", "transpose", "midiChannel", "ccMap"};
+    "velLow", "velHigh", "transpose", "midiChannel", "ccMap", "reverbAu"};
 
 float clamp01(double value) {
   return static_cast<float>(std::clamp(value, 0.0, 1.0));
@@ -162,6 +162,14 @@ LayerData layerFromJson(json_object* item, std::vector<std::string>& warnings) {
       layer.ccMap.push_back(binding);
     }
   }
+  json_object* reverbAu = json::get(item, "reverbAu");
+  if (reverbAu && json_object_is_type(reverbAu, json_type_object)) {
+    layer.reverbAu = pluginFromJson(reverbAu, warnings);
+    if (!layer.reverbAu.id.empty() && layer.reverbAu.id.rfind("au:", 0) != 0) {
+      warnings.emplace_back("layer reverbAu id is not an AU, ignored");
+      layer.reverbAu = PluginState{};
+    }
+  }
   collectExtras(item, kLayerKeys, layer.extras);
   return layer;
 }
@@ -196,6 +204,9 @@ json_object* layerToJson(const LayerData& layer) {
     json_object_array_add(map, entry);
   }
   json_object_object_add(obj, "ccMap", map);
+  if (!layer.reverbAu.id.empty()) {
+    json_object_object_add(obj, "reverbAu", pluginToJson(layer.reverbAu));
+  }
   applyExtras(obj, layer.extras);
   return obj;
 }
@@ -399,6 +410,11 @@ bool ccMapEqual(const std::vector<CcMapEntry>& a, const std::vector<CcMapEntry>&
   return true;
 }
 
+bool pluginEqual(const PluginState& a, const PluginState& b) {
+  return a.id == b.id && a.name == b.name && a.enabled == b.enabled &&
+         a.params == b.params && a.state == b.state;
+}
+
 bool layerEqual(const LayerData& a, const LayerData& b) {
   return a.id == b.id && a.name == b.name && a.color == b.color &&
          a.samplePath == b.samplePath && a.enabled == b.enabled && a.mute == b.mute &&
@@ -407,12 +423,8 @@ bool layerEqual(const LayerData& a, const LayerData& b) {
          a.velocity == b.velocity && a.release == b.release && a.noteLow == b.noteLow &&
          a.noteHigh == b.noteHigh && a.velLow == b.velLow && a.velHigh == b.velHigh &&
          a.transpose == b.transpose && a.midiChannel == b.midiChannel &&
-         ccMapEqual(a.ccMap, b.ccMap) && extrasEqual(a.extras, b.extras);
-}
-
-bool pluginEqual(const PluginState& a, const PluginState& b) {
-  return a.id == b.id && a.name == b.name && a.enabled == b.enabled &&
-         a.params == b.params && a.state == b.state;
+         ccMapEqual(a.ccMap, b.ccMap) && pluginEqual(a.reverbAu, b.reverbAu) &&
+         extrasEqual(a.extras, b.extras);
 }
 
 bool pluginListEqualIgnoringCount(const std::vector<PluginState>& a,

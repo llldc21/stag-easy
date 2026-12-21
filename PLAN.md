@@ -19,6 +19,7 @@ de interfaces próprias, com implementação de plataforma documentada no README
 | 8 | Timbre por drumpad (issue #3) | `src/core/DrumPads.hpp`, `src/io/Preset.*`, `app/src/AppCore.*`, `app/src/FluidEngine.*`, `ui/src/prototypes/Rack.jsx` | preset v3 com `drumPads`; 6 pads independentes; migração única do global; limites 64/256 MB; selftest A1-A15 |
 | 9 | Troca de preset em runtime (issue #4) | `src/core/SetlistService.*`, `src/io/Preset.*`, `app/src/AppCore.*`, `app/src/main.mm`, `ui/src/prototypes/*.jsx` | next/prev/goTo aplicam o preset inteiro; guard Salvar/Descartar/Cancelar; save no preset da entrada; entrada sem id cria um; selftest de troca, dirty e alvo do save |
 | 10 | Logo e identidade visual (issue #7) | `assets/brand/`, `docs/BRAND.md`, `ui/src/index.css`, `ui/public/`, `app/Info.plist`, `app/Makefile`, `scripts/make-icons.sh` | tokens na UI sem hex fora de `index.css`; favicon e `.icns` gerados da mesma logo; DMG com ícone novo |
+| 11 | Reverb por camada com AU próprio (issue #13) | `src/io/Preset.*`, `src/core/ReverbMix.hpp`, `app/src/AppCore.*`, `app/src/main.mm`, `ui/src/native.js`, `ui/src/prototypes/Rack.jsx` | `reverbAu` por camada no preset; AU por camada com bypass/editor; wet mix linear; fallback legado do send; AU ausente avisado sem bloquear; selftest de slot por camada |
 
 Cada passo termina com `make test` verde. Regras de thread do contrato 5.2 valem:
 nenhuma alocação, lock ou I/O no caminho de render.

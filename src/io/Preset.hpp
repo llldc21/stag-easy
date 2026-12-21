@@ -15,6 +15,19 @@ struct CcMapEntry {
   ParamId target = ParamId::Volume;
 };
 
+// One entry of the master insert chain. Params are normalized 0..1 and their
+// meaning depends on the plugin id: eq {low, mid, high}, comp {threshold,
+// ratio, makeup}, limit {ceiling, release}.
+struct PluginState {
+  std::string id;
+  std::string name;
+  bool enabled = true;
+  std::vector<float> params;
+  // Opaque plugin state for hosted Audio Units, base64 plist. Empty for the
+  // built-in effects, whose state is the params.
+  std::string state;
+};
+
 struct LayerData {
   std::string id;
   std::string name;
@@ -37,21 +50,11 @@ struct LayerData {
   int transpose = 0;
   int midiChannel = 0; // -1 = Omni
   std::vector<CcMapEntry> ccMap;
+  // Per-layer reverb AU. Empty id means no AU: reverb is the legacy send to the
+  // master reverb. With an AU, reverb is the wet mix of this insert.
+  PluginState reverbAu;
   // Unknown JSON fields, kept verbatim so a resave never drops them.
   std::vector<std::pair<std::string, std::string>> extras;
-};
-
-// One entry of the master insert chain. Params are normalized 0..1 and their
-// meaning depends on the plugin id: eq {low, mid, high}, comp {threshold,
-// ratio, makeup}, limit {ceiling, release}.
-struct PluginState {
-  std::string id;
-  std::string name;
-  bool enabled = true;
-  std::vector<float> params;
-  // Opaque plugin state for hosted Audio Units, base64 plist. Empty for the
-  // built-in effects, whose state is the params.
-  std::string state;
 };
 
 // The default master chain, also used by the UI when no preset is loaded.

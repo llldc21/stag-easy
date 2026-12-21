@@ -69,6 +69,9 @@ struct LayerStatus {
   int velHigh = 127;
   int transpose = 0;
   int midiChannel = -1;
+  std::string reverbAuId;
+  std::string reverbAuName;
+  bool reverbAuBypassed = false;
 };
 
 // Owns the audio graph, MIDI input and the persistent state of the running app.
@@ -164,6 +167,12 @@ public:
   bool moveAu(int index, int delta, std::string& error);
   void setAuBypassed(int index, bool bypassed);
   void openPluginEditor(int index);
+  // Per-layer reverb AU. One slot per layer, independent instances even for
+  // the same AU id. Structural changes stop and reopen the audio stream.
+  bool addLayerReverbAu(int layer, const std::string& id, std::string& error);
+  bool removeLayerReverbAu(int layer, std::string& error);
+  void setLayerReverbBypassed(int layer, bool bypassed);
+  void openLayerReverbEditor(int layer);
 
   // Chord chart import. Parser is pure; import does file I/O, so call it off the
   // main thread. The capo is stored, never applied to key or transpose.
@@ -243,6 +252,13 @@ private:
     bool audible = true;
     WavPlayer wav;
     bool wavLoaded = false;
+    // One FluidSynth per layer: the AU needs the layer's audio alone, and the
+    // shared synth mixes every layer into one stereo bus.
+    std::unique_ptr<FluidEngine> synth;
+    std::unique_ptr<stag::AuHost> reverbAu;
+    bool reverbBypassed = false;
+    // Pre-allocated in the control thread, used by render() without allocation.
+    std::vector<float> layerL, layerR, wetL, wetR;
   };
 
   struct PadRuntime {
@@ -298,7 +314,11 @@ private:
   bool loadInitialState(std::string& error);
   bool loadActiveSetlist(std::string& error);
   void createDefaultPreset();
+  FluidEngine* ensureLayerSynth(int index, std::string& error);
   bool loadLayerTimbre(int index, const std::string& path, std::string& error);
+  // (Re)loads the layer's reverb AU from its preset entry. Audio must be
+  // stopped. A missing AU is reported and keeps the preset entry.
+  bool reloadLayerReverbAus(std::string& error);
   bool loadContinuousTimbreLocked(const std::string& path, std::string& error);
   // Installs one pad timbre. Audio must be stopped. decoded is a WAV already
   // loaded outside the control lock, or null. persist saves the preset and
@@ -333,6 +353,8 @@ private:
   // kPadChannels; channel 9 is now the Snare pad.
   static constexpr int kRecordDrumChannel = 9;
   static constexpr int kContinuousChannel = 15;
+  // Upper bound of the audio block: the meter buffers already use 2048.
+  static constexpr int kMaxBlockSize = 2048;
   static constexpr std::size_t kMaxPadBytes = 64u * 1024u * 1024u;
   static constexpr std::size_t kMaxPadsBytes = 256u * 1024u * 1024u;
   // Limits as members so the selftest can lower them and exercise the caps
