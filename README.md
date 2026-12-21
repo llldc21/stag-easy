@@ -103,9 +103,10 @@ scripts/package-dmg.sh   # gera build/StagEasy-0.1.0-arm64.dmg
 
 O script compila a UI e o app, roda os testes, copia as dylibs do Homebrew para
 `Contents/Frameworks` com `@rpath`, assina ad-hoc de dentro para fora, monta
-`LICENSES/` com textos e fontes e cria o DMG. Sem hardened runtime, sandbox ou
-notarização no V1. Sem timbre de fábrica: o app abre mudo e o usuário carrega o
-SF2/WAV dele.
+`LICENSES/` com textos e fontes e cria o DMG. O volume do DMG tem o ícone da
+marca Arpejo, marcado com `SetFile`: o build precisa do Command Line Tools
+(`xcode-select --install`). Sem hardened runtime, sandbox ou notarização no V1.
+Sem timbre de fábrica: o app abre mudo e o usuário carrega o SF2/WAV dele.
 
 O GitHub Actions também gera o DMG (`.github/workflows/dmg.yml`):
 
