@@ -109,8 +109,10 @@ SF2/WAV dele.
 
 O GitHub Actions também gera o DMG (`.github/workflows/dmg.yml`):
 
-- Todo push em `main` roda o mesmo script e sobe o artefato `stag-easy-dmg` e o
-  DMG na pre-release rolling `dmg-latest`.
+- Todo push em `main` publica uma pre-release própria `dmg-<sha7>`, com o DMG
+  nomeado pelo commit. O histórico fica em Releases; `dmg-latest` não é mais
+  atualizada.
+- O artefato `stag-easy-dmg` fica disponível por 30 dias.
 - Push de tag `v*` anexa o DMG à release daquela tag, criando a release se ela
   não existir.
 - `workflow_dispatch` roda o build manualmente.

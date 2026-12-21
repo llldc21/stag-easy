@@ -173,8 +173,10 @@ chama `scripts/package-dmg.sh`.
   confere `uname -m` e o prefixo do Homebrew).
 - **Artefato**: `stag-easy-dmg`, com `build/StagEasy-*-arm64.dmg`, retenção de
   30 dias.
-- **Rolling**: push em `main` atualiza a pre-release `dmg-latest` (tag
-  `dmg-latest`) com o DMG novo, para um link público de download.
+- **Por merge**: push em `main` publica uma pre-release própria `dmg-<sha7>`,
+  com o DMG nomeado pelo commit e `CFBundleVersion` igual ao número da execução.
+  Rerun do mesmo commit atualiza a mesma release, sem duplicar. `dmg-latest` não
+  é mais atualizada; o histórico fica em Releases.
 - **Tag**: push de tag `v*` anexa o DMG à release daquela tag, criando a release
   se ela não existir.
 - **Permissões**: `contents: write`, usando o `GITHUB_TOKEN` automático. Sem
