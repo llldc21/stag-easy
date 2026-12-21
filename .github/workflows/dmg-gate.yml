@@ -50,7 +50,7 @@ jobs:
                   });
                   await github.rest.issues.createComment({
                     owner, repo, issue_number: number,
-                    body: `DMG de \`main\` gerado para \`${sha.slice(0, 7)}\`.\n\n- [Release rolling](https://github.com/${owner}/${repo}/releases/tag/dmg-latest)\n- [Execução](${run.html_url})`
+                    body: `DMG de \`main\` gerado para \`${sha.slice(0, 7)}\`.\n\n- [Release dmg-${sha.slice(0, 7)}](https://github.com/${owner}/${repo}/releases/tag/dmg-${sha.slice(0, 7)})\n- [Execução](${run.html_url})`
                   });
                 } else {
                   try {

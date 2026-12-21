@@ -28,9 +28,15 @@ make -C "$ROOT/app" app
 make -C "$ROOT" test
 make -C "$ROOT/app" test
 
+# CI passes BUILD_NUMBER and DMG_SUFFIX; local builds keep the plain name.
+if [[ -n ${BUILD_NUMBER:-} ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" \
+    "$APP/Contents/Info.plist"
+fi
+
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   "$APP/Contents/Info.plist")
-DMG="$ROOT/build/StagEasy-$VERSION-arm64.dmg"
+DMG="$ROOT/build/StagEasy-$VERSION${DMG_SUFFIX:+-$DMG_SUFFIX}-arm64.dmg"
 
 printf '== etapa 0: bundle sem arquivos de timbre\n'
 # Inserts AU usam plugins instalados no sistema/usuário; nada de AU é copiado
