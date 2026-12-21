@@ -122,9 +122,13 @@ Verificação (depois): app aceito pelo Gatekeeper numa conta nova, sem `xattr -
    substituir `Contents/Frameworks/libfluidsynth.*.dylib` por versão compatível
    e reassinar ad-hoc com `codesign --force --sign -` (trocar quebra a assinatura
    até reassinar).
-3. Nome: `StagEasy-0.1.0-arm64.dmg`.
-4. Assinar o DMG ad-hoc.
-5. Escrever no `README.md` e no próprio DMG como abrir com quarentena:
+3. Ícone do volume: criar o DMG gravável (`UDRW`), montar, copiar
+   `app/resources/StagEasy.icns` para `.VolumeIcon.icns`, marcar
+   `SetFile -a C` no volume, desmontar e converter para `UDZO`. `SetFile` vem do
+   Command Line Tools (`xcode-select --install`).
+4. Nome: `StagEasy-0.1.0-arm64.dmg`.
+5. Assinar o DMG ad-hoc.
+6. Escrever no `README.md` e no próprio DMG como abrir com quarentena:
    clique direito > Abrir, ou Ajustes > Privacidade e Segurança > Abrir mesmo assim.
    Sem `xattr -d`.
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Empacota o StagEasy num DMG arm64: build, dylibs portáveis, assinatura
-# ad-hoc de dentro para fora, LICENSES/ com fonte e DMG.
+# ad-hoc de dentro para fora, LICENSES/ com fonte e DMG. O ícone do volume usa
+# SetFile, do Command Line Tools.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,6 +16,7 @@ command -v otool >/dev/null || die "otool não encontrado"
 command -v install_name_tool >/dev/null || die "install_name_tool não encontrado"
 command -v codesign >/dev/null || die "codesign não encontrado"
 command -v hdiutil >/dev/null || die "hdiutil não encontrado"
+command -v SetFile >/dev/null || die "SetFile não encontrado; instale o Command Line Tools (xcode-select --install)"
 
 printf '== build da UI e do app\n'
 (cd "$ROOT/ui" && npm run build)
@@ -225,23 +227,44 @@ done
 } >> "$LIC_DIR/BUILD-INFO.md"
 
 STAGE="$ROOT/build/dmg"
-rm -rf "$STAGE" "$DMG"
+RW_DMG="$ROOT/build/StagEasy-$VERSION-rw.dmg"
+ICON="$ROOT/app/resources/StagEasy.icns"
+[[ -f "$ICON" ]] || die "ícone do app não encontrado: $ICON"
+rm -rf "$STAGE" "$DMG" "$RW_DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp -R "$LIC_DIR" "$STAGE/LICENSES"
 
+MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/stageasy-dmg.XXXXXX")
+cleanup() {
+  hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
+  rmdir "$MOUNT" 2>/dev/null || true
+  rm -f "$RW_DMG"
+}
+trap cleanup EXIT
+
+# O bit de ícone do volume só vale no volume montado, então cria gravável,
+# marca o ícone e converte para comprimido.
 hdiutil create -quiet -volname "StagEasy $VERSION" -srcfolder "$STAGE" \
-  -ov -format UDZO "$DMG"
+  -ov -format UDRW "$RW_DMG"
+hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$MOUNT" "$RW_DMG"
+cp "$ICON" "$MOUNT/.VolumeIcon.icns"
+SetFile -a C "$MOUNT"
+hdiutil detach -quiet "$MOUNT"
+hdiutil convert -quiet "$RW_DMG" -format UDZO -o "$DMG"
+rm -f "$RW_DMG"
+
 codesign --force --sign - "$DMG"
 hdiutil verify "$DMG" >/dev/null
 
-MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/stageasy-dmg.XXXXXX")
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
-trap 'hdiutil detach -quiet "$MOUNT" 2>/dev/null || true; rmdir "$MOUNT" 2>/dev/null || true' EXIT
 [[ -d "$MOUNT/StagEasy.app" ]] || die "DMG sem StagEasy.app"
 [[ -L "$MOUNT/Applications" ]] || die "DMG sem atalho de Applications"
 [[ -d "$MOUNT/LICENSES/source" ]] || die "DMG sem LICENSES/source"
+[[ -f "$MOUNT/.VolumeIcon.icns" ]] || die "DMG sem ícone do volume"
+cmp -s "$ICON" "$MOUNT/.VolumeIcon.icns" || die "ícone do volume difere do app"
+GetFileInfo -a "$MOUNT" | grep -q C || die "volume sem o bit de ícone (SetFile -a C)"
 hdiutil detach -quiet "$MOUNT"
 rmdir "$MOUNT"
 trap - EXIT
