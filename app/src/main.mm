@@ -40,6 +40,9 @@ NSDictionary* statusDictionary(const AppCore::Status& status) {
       @"velHigh" : @(layer.velHigh),
       @"transpose" : @(layer.transpose),
       @"midiChannel" : @(layer.midiChannel),
+      @"reverbAuId" : [NSString stringWithUTF8String:layer.reverbAuId.c_str()],
+      @"reverbAuName" : [NSString stringWithUTF8String:layer.reverbAuName.c_str()],
+      @"reverbAuBypassed" : @(layer.reverbAuBypassed),
     }];
   }
   NSMutableArray* plugins = [NSMutableArray array];
@@ -145,7 +148,7 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
 @end
 
 @interface AppDelegate ()
-- (void)pickPluginAction;
+- (void)pickPluginAction:(int)layerIndex;
 - (void)runSetlistMove:(AppCore::SetlistMoveResult (^)(BOOL discardChanges))move;
 @end
 
@@ -286,15 +289,18 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
   [alert runModal];
 }
 
-- (void)pickPluginAction {
+- (void)pickPluginAction:(int)layerIndex {
   const std::vector<stag::AuHost::Info> effects = stag::AuHost::listEffects();
   if (effects.empty()) {
     [self showError:@"Nenhum plugin AU de efeito encontrado nesta máquina."];
     return;
   }
   NSAlert* alert = [[NSAlert alloc] init];
-  alert.messageText = @"Inserir plugin AU";
-  alert.informativeText = @"O efeito entra no master, antes dos efeitos internos.";
+  alert.messageText = layerIndex >= 0 ? @"Inserir reverb AU na camada" : @"Inserir plugin AU";
+  alert.informativeText = layerIndex >= 0
+      ? [NSString stringWithFormat:@"O efeito processa só a camada %d; o knob Reverb vira wet mix.",
+                                   layerIndex + 1]
+      : @"O efeito entra no master, antes dos efeitos internos.";
   [alert addButtonWithTitle:@"Inserir"];
   [alert addButtonWithTitle:@"Cancelar"];
   NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 380, 26)
@@ -317,7 +323,10 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
     return;
   }
   std::string error;
-  if (!_core.addAu(selected.UTF8String, error)) {
+  const bool added = layerIndex >= 0
+      ? _core.addLayerReverbAu(layerIndex, selected.UTF8String, error)
+      : _core.addAu(selected.UTF8String, error);
+  if (!added) {
     [self showError:[NSString stringWithFormat:@"Falha ao carregar o AU: %s", error.c_str()]];
   }
   [self pushStatus];
@@ -623,7 +632,20 @@ NSDictionary* setlistDictionary(const AppCore::SetlistSnapshot& snapshot) {
     }
     [self pushStatus];
   } else if ([command isEqualToString:@"pickPlugin"]) {
-    [self pickPluginAction];
+    [self pickPluginAction:-1];
+  } else if ([command isEqualToString:@"pickLayerPlugin"]) {
+    [self pickPluginAction:[body[@"layer"] intValue]];
+  } else if ([command isEqualToString:@"openLayerPluginUi"]) {
+    _core.openLayerReverbEditor([body[@"layer"] intValue]);
+  } else if ([command isEqualToString:@"setLayerPluginBypass"]) {
+    _core.setLayerReverbBypassed([body[@"layer"] intValue], [body[@"value"] boolValue]);
+    [self pushStatus];
+  } else if ([command isEqualToString:@"removeLayerPlugin"]) {
+    std::string error;
+    if (!_core.removeLayerReverbAu([body[@"layer"] intValue], error)) {
+      [self showError:[NSString stringWithFormat:@"%s", error.c_str()]];
+    }
+    [self pushStatus];
   } else if ([command isEqualToString:@"openPluginUi"]) {
     _core.openPluginEditor([body[@"index"] intValue]);
   } else if ([command isEqualToString:@"setPluginBypass"]) {

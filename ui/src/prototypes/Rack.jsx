@@ -85,6 +85,9 @@ const fromNative = (layer, index) => ({
   velocityHigh: layer.velHigh ?? 127,
   transpose: layer.transpose ?? 0,
   midiChannel: layer.midiChannel ?? -1,
+  reverbAuId: layer.reverbAuId || '',
+  reverbAuName: layer.reverbAuName || '',
+  reverbAuBypassed: Boolean(layer.reverbAuBypassed),
   voices: 0,
 })
 
@@ -1010,7 +1013,7 @@ const DETAIL_KNOBS = [
   ['Pan', 'pan', -50, 50, ''],
 ]
 
-function LayerDetail({ layer, onChange, onClose }) {
+function LayerDetail({ layer, index, onChange, onClose }) {
   const [query, setQuery] = useState('')
   const set = (patch) => onChange({ ...layer, ...patch })
 
@@ -1168,6 +1171,78 @@ function LayerDetail({ layer, onChange, onClose }) {
             </div>
           </section>
 
+          <section className="mb-5">
+            <h3 className="mb-2 font-mono text-[9px] tracking-[0.14em] text-white/35">
+              REVERB AU
+            </h3>
+            {layer.reverbAuId ? (
+              <div className="rounded-lg border border-white/8 bg-white/[.02] p-2.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={`size-1.5 shrink-0 rounded-full ${
+                      layer.reverbAuBypassed
+                        ? 'bg-white/25'
+                        : 'bg-signal shadow-[0_0_6px_var(--color-signal)]'
+                    }`}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-white/75">
+                    {layer.reverbAuName || layer.reverbAuId}
+                  </span>
+                  <span className="font-mono text-[8px] text-white/25">
+                    {layer.reverbAuBypassed ? 'BYPASS' : 'ATIVO'}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    className="rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+                    onClick={() => native.openLayerPluginUi(index)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={layer.reverbAuBypassed}
+                    className="rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+                    onClick={() =>
+                      native.setLayerPluginBypass(index, !layer.reverbAuBypassed)
+                    }
+                  >
+                    {layer.reverbAuBypassed ? 'Ativar' : 'Bypass'}
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-coral/40 hover:text-coral focus-visible:ring-2 focus-visible:ring-white/50"
+                    onClick={() => native.removeLayerPlugin(index)}
+                  >
+                    Remover
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+                    onClick={() => native.pickLayerPlugin(index)}
+                  >
+                    Substituir
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-white/8 bg-white/[.02] p-2.5">
+                <p className="text-[10px] text-white/35">
+                  Sem AU, usando o reverb do master.
+                </p>
+                <button
+                  type="button"
+                  className="mt-2 rounded border border-white/12 px-1.5 py-0.5 text-[9px] text-white/55 outline-none hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-white/50"
+                  onClick={() => native.pickLayerPlugin(index)}
+                >
+                  Selecionar AU
+                </button>
+              </div>
+            )}
+          </section>
+
           <section>
             <h3 className="mb-2 font-mono text-[9px] tracking-[0.14em] text-white/35">
               ENVELOPE E MIX
@@ -1179,7 +1254,7 @@ function LayerDetail({ layer, onChange, onClose }) {
                   className="flex justify-center rounded-lg border border-white/6 bg-white/[.02] py-2.5"
                 >
                   <Knob
-                    label={label}
+                    label={key === 'reverb' && layer.reverbAuId ? 'Reverb (mix)' : label}
                     value={layer[key]}
                     onChange={(v) => set({ [key]: v })}
                     min={min}
@@ -1376,7 +1451,12 @@ export default function Rack() {
         <span>{live.buffer} · {live.latency}</span>
       </footer>
       {detailLayer && (
-        <LayerDetail layer={detailLayer} onChange={update} onClose={() => setDetailId(null)} />
+        <LayerDetail
+          layer={detailLayer}
+          index={layers.findIndex((l) => l.id === detailLayer.id)}
+          onChange={update}
+          onClose={() => setDetailId(null)}
+        />
       )}
       <ImportPanel open={importOpen} onClose={() => setImportOpen(false)} />
     </div>

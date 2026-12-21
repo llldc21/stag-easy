@@ -36,6 +36,11 @@ export const native = {
   layerAdd: () => call({ cmd: 'layerAdd' }),
   layerRemove: (layer) => call({ cmd: 'layerRemove', layer }),
   pickPlugin: () => call({ cmd: 'pickPlugin' }),
+  pickLayerPlugin: (layer) => call({ cmd: 'pickLayerPlugin', layer }),
+  openLayerPluginUi: (layer) => call({ cmd: 'openLayerPluginUi', layer }),
+  setLayerPluginBypass: (layer, value) =>
+    call({ cmd: 'setLayerPluginBypass', layer, value }),
+  removeLayerPlugin: (layer) => call({ cmd: 'removeLayerPlugin', layer }),
   openPluginUi: (index) => call({ cmd: 'openPluginUi', index }),
   setPluginBypass: (index, value) => call({ cmd: 'setPluginBypass', index, value }),
   removePlugin: (index) => call({ cmd: 'removePlugin', index }),

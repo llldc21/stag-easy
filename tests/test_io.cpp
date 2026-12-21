@@ -5,6 +5,7 @@
 
 #include "harness.hpp"
 #include "core/DrumPads.hpp"
+#include "core/ReverbMix.hpp"
 #include "core/SetlistService.hpp"
 #include "io/Json.hpp"
 #include "io/MidiFile.hpp"
@@ -60,6 +61,9 @@ Preset samplePreset() {
     layer.volume = 0.5f + 0.1f * static_cast<float>(i);
     layer.pan = -0.5f + static_cast<float>(i);
     layer.ccMap.push_back(CcMapEntry{74 + i, ParamId::Cutoff});
+    if (i == 0) {
+      layer.reverbAu = PluginState{"au:aaaa:bbbb:cccc", "Valhalla", true, {0.4f}, "c3RhdGU="};
+    }
     preset.layers.push_back(layer);
   }
   return preset;
@@ -94,6 +98,11 @@ void testPresetJson() {
   CHECK_NEAR(loaded.plugins[0].params[0], 0.9f, 1e-6);
   CHECK(loaded.plugins[1].enabled);
   CHECK(loaded.plugins[2].state == "c3RhdGU=");
+  CHECK(loaded.layers[0].reverbAu.id == "au:aaaa:bbbb:cccc");
+  CHECK(loaded.layers[0].reverbAu.name == "Valhalla");
+  CHECK(loaded.layers[0].reverbAu.params.size() == 1);
+  CHECK(loaded.layers[0].reverbAu.state == "c3RhdGU=");
+  CHECK(loaded.layers[1].reverbAu.id.empty());
 
   json::Owned again(presetToJson(loaded));
   const std::string text = json_object_to_json_string_ext(again.get(), JSON_C_TO_STRING_PLAIN);
@@ -498,6 +507,12 @@ void testPresetRuntimeHelpers() {
   current = saved;
   current.masterReverb = 0.9f;
   CHECK(presetNeedsSave(saved, current));
+  current = saved;
+  current.layers[0].reverbAu.enabled = false;
+  CHECK(presetNeedsSave(saved, current)); // a layer AU change does
+  current = saved;
+  current.layers[0].reverbAu.state = "b3V0cm8=";
+  CHECK(presetNeedsSave(saved, current));
 
   const std::filesystem::path dir = tempDir("preset-target");
   PresetRepository repository(dir);
@@ -511,6 +526,18 @@ void testPresetRuntimeHelpers() {
   CHECK(loaded.status == LoadStatus::Ok);
   CHECK(loaded.preset.id == "song-a");
   std::filesystem::remove_all(dir);
+}
+
+void testReverbMix() {
+  begin("Layer reverb mix: dry/wet is linear");
+  CHECK_NEAR(wetDryGain(0.0f).dry, 1.0f, 1e-6);
+  CHECK_NEAR(wetDryGain(0.0f).wet, 0.0f, 1e-6);
+  CHECK_NEAR(wetDryGain(1.0f).dry, 0.0f, 1e-6);
+  CHECK_NEAR(wetDryGain(1.0f).wet, 1.0f, 1e-6);
+  CHECK_NEAR(wetDryGain(0.5f).dry, 0.5f, 1e-6);
+  CHECK_NEAR(wetDryGain(0.5f).wet, 0.5f, 1e-6);
+  CHECK_NEAR(wetDryGain(-1.0f).wet, 0.0f, 1e-6); // clamped
+  CHECK_NEAR(wetDryGain(2.0f).wet, 1.0f, 1e-6);
 }
 
 void testMidiFile() {  begin("MIDI file: header, tempo and delta ticks");
@@ -550,6 +577,7 @@ void runIoTests() {
   testSetlistRepository();
   testSettings();
   testPresetRuntimeHelpers();
+  testReverbMix();
   testMidiFile();
 }
 
